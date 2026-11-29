@@ -31,12 +31,16 @@ func (s *ID3Service) EmbedTags(audioPath string, tag *TagData, coverPath string)
 		return errors.New("unsupported audio format for tags")
 	}
 
+	if err := ensureTaglibCanRead(audioPath, ext); err != nil {
+		return err
+	}
+
 	workingTag := cloneTagData(tag)
 	if workingTag == nil {
 		workingTag = &TagData{}
 	}
 
-	if err := s.writeTagsWithTaglib(audioPath, workingTag); err != nil {
+	if err := s.writeTagsWithTaglib(audioPath, ext, workingTag); err != nil {
 		return err
 	}
 
@@ -49,15 +53,38 @@ func (s *ID3Service) EmbedTags(audioPath string, tag *TagData, coverPath string)
 
 func isSupportedTagExtension(ext string) bool {
 	switch ext {
-	case ".mp3", ".flac", ".m4a", ".mp4":
+	case ".mp3", ".flac", ".m4a", ".mp4", ".ogg", ".opus":
 		return true
 	default:
 		return false
 	}
 }
 
-func (s *ID3Service) writeTagsWithTaglib(audioPath string, tagData *TagData) error {
-	tags := buildTaglibTags(tagData)
+// ensureTaglibCanRead rejects Ogg payloads TagLib cannot tag reliably before
+// anything is written. Vorbis and Opus report Format "ogg". Ogg FLAC reports
+// Format "flac" and TagLib's writer leaves it unreadable to TagLib (and fails
+// cover writes), so it is refused rather than half-tagged.
+func ensureTaglibCanRead(audioPath, ext string) error {
+	if ext != ".ogg" && ext != ".opus" {
+		return nil
+	}
+	props, err := taglib.ReadProperties(audioPath)
+	if err != nil {
+		return fmt.Errorf("unsupported ogg stream for tags: %w", err)
+	}
+	if props.Format != "ogg" {
+		return fmt.Errorf("unsupported ogg stream for tags: format %q", props.Format)
+	}
+	switch props.InnerCodec {
+	case "vorbis", "opus":
+		return nil
+	default:
+		return fmt.Errorf("unsupported ogg stream for tags: codec %q", props.InnerCodec)
+	}
+}
+
+func (s *ID3Service) writeTagsWithTaglib(audioPath, ext string, tagData *TagData) error {
+	tags := buildTaglibTags(tagData, ext)
 	if len(tags) == 0 {
 		return nil
 	}
@@ -84,7 +111,28 @@ func (s *ID3Service) writeCoverWithTaglib(audioPath, coverPath, ext string) erro
 	return taglib.WriteImage(audioPath, artwork)
 }
 
-func buildTaglibTags(tagData *TagData) map[string][]string {
+// Property keys TagLib understands for Vorbis comments but go-taglib does not
+// export as constants.
+const (
+	taglibTrackTotal = "TRACKTOTAL"
+	taglibDiscTotal  = "DISCTOTAL"
+)
+
+// usesVorbisComments reports whether the container stores tags as Vorbis
+// comments, where track/disc totals are separate fields. ID3v2 and MP4 store
+// them in the same frame/atom as the number ("n/total").
+func usesVorbisComments(ext string) bool {
+	switch ext {
+	case ".flac", ".ogg", ".opus":
+		return true
+	default:
+		return false
+	}
+}
+
+// buildTaglibTags maps TagData to TagLib property keys for the given file
+// extension (lower-case, with leading dot). Empty/zero values are omitted.
+func buildTaglibTags(tagData *TagData, ext string) map[string][]string {
 	tags := make(map[string][]string)
 	if tagData == nil {
 		return tags
@@ -98,18 +146,36 @@ func buildTaglibTags(tagData *TagData) map[string][]string {
 	addTaglibValue(tags, taglib.Genre, tagData.Genre)
 	addTaglibValue(tags, taglib.Comment, tagData.Comment)
 
-	if tagData.TrackNumber > 0 {
-		tags[taglib.TrackNumber] = []string{strconv.Itoa(tagData.TrackNumber)}
-	}
-	if tagData.DiscNumber > 0 {
-		tags[taglib.DiscNumber] = []string{strconv.Itoa(tagData.DiscNumber)}
-	}
+	addTaglibValue(tags, taglib.ISRC, strings.ToUpper(tagData.ISRC))
+	addNumberWithTotal(tags, ext, taglib.TrackNumber, taglibTrackTotal, tagData.TrackNumber, tagData.TrackTotal)
+	addNumberWithTotal(tags, ext, taglib.DiscNumber, taglibDiscTotal, tagData.DiscNumber, tagData.DiscTotal)
 
 	if lyrics := normalizedLyrics(tagData); lyrics != "" {
 		tags[taglib.Lyrics] = []string{lyrics}
 	}
 
 	return tags
+}
+
+// addNumberWithTotal writes a track/disc number and its total. A total is only
+// written alongside a positive number, so no format gets a "0/total" or a
+// dangling total field.
+func addNumberWithTotal(tags map[string][]string, ext, numberKey, totalKey string, number, total int) {
+	if number <= 0 {
+		return
+	}
+	if total < number {
+		total = 0
+	}
+	switch {
+	case total <= 0:
+		tags[numberKey] = []string{strconv.Itoa(number)}
+	case usesVorbisComments(ext):
+		tags[numberKey] = []string{strconv.Itoa(number)}
+		tags[totalKey] = []string{strconv.Itoa(total)}
+	default:
+		tags[numberKey] = []string{strconv.Itoa(number) + "/" + strconv.Itoa(total)}
+	}
 }
 
 func addTaglibValue(tags map[string][]string, key, value string) {

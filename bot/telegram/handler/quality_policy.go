@@ -13,10 +13,6 @@ const appleMusicPlatformName = "applemusic"
 
 const implicitQualityPrefix = "auto-"
 
-func isAppleMusicPlatform(platformName string) bool {
-	return strings.EqualFold(strings.TrimSpace(platformName), appleMusicPlatformName)
-}
-
 // qualityValueForPlatform prevents the non-linear Atmos resource type from
 // leaking into providers that only understand the four stereo quality tiers.
 // The command parser rejects explicit non-Apple Atmos selections; this fallback

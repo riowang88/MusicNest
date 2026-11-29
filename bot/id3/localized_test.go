@@ -35,6 +35,8 @@ func TestRewriteLocalizedNamesPreservesAudioAndOtherTags(t *testing.T) {
 		{name: "m4a-aac", ext: ".m4a", codec: "aac"},
 		{name: "m4a-alac", ext: ".m4a", codec: "alac"},
 		{name: "m4a-eac3", ext: ".m4a", codec: "eac3"},
+		{name: "ogg-vorbis", ext: ".ogg", codec: "libvorbis"},
+		{name: "opus", ext: ".opus", codec: "libopus"},
 	}
 	for _, format := range formats {
 		t.Run(format.name, func(t *testing.T) {

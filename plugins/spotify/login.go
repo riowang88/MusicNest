@@ -19,7 +19,7 @@ import (
 
 // RunLogin performs the one-time interactive OAuth login for native Spotify
 // audio and persists the resulting reusable credentials. It is meant to be
-// invoked from a CLI subcommand (e.g. `MusicBot-Go -spotify-login -c config.ini`)
+// invoked from a CLI subcommand (e.g. `MusicNest -spotify-login -c config.ini`)
 // on a machine where the operator can open a browser.
 //
 // callbackPort is the localhost port the OAuth redirect lands on (0 = random).

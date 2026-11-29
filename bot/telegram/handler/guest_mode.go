@@ -250,7 +250,7 @@ func repliedMessageQuery(reply *telego.Message) string {
 // Used for terminal states (errors, prompts) where there's nothing to download.
 func (h *GuestModeHandler) answerGuest(ctx context.Context, b *telego.Bot, guestQueryID, text string) string {
 	if strings.TrimSpace(text) == "" {
-		text = "MusicBot-Go"
+		text = "MusicNest"
 	}
 	article := &telego.InlineQueryResultArticle{
 		Type:                telego.ResultTypeArticle,

@@ -226,8 +226,8 @@ func (h *InlineSearchHandler) inlineEmpty(ctx context.Context, b *telego.Bot, qu
 		Type:                telego.ResultTypeArticle,
 		ID:                  query.ID,
 		Title:               tr(ctx, "cb_empty_title"),
-		Description:         "MusicBot-Go",
-		InputMessageContent: &telego.InputTextMessageContent{MessageText: "MusicBot-Go"},
+		Description:         "MusicNest",
+		InputMessageContent: &telego.InputTextMessageContent{MessageText: "MusicNest"},
 	}
 	_ = b.AnswerInlineQuery(ctx, &telego.AnswerInlineQueryParams{
 		InlineQueryID: query.ID,
@@ -308,8 +308,8 @@ func (h *InlineSearchHandler) inlineSearch(ctx context.Context, b *telego.Bot, q
 			Type:                telego.ResultTypeArticle,
 			ID:                  "inline_empty_keyword",
 			Title:               tr(ctx, "cb_input_keyword"),
-			Description:         "MusicBot-Go",
-			InputMessageContent: &telego.InputTextMessageContent{MessageText: "MusicBot-Go"},
+			Description:         "MusicNest",
+			InputMessageContent: &telego.InputTextMessageContent{MessageText: "MusicNest"},
 		}
 		_ = b.AnswerInlineQuery(ctx, &telego.AnswerInlineQueryParams{
 			InlineQueryID: query.ID,

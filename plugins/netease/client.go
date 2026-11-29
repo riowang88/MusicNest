@@ -83,6 +83,7 @@ func New(musicU string, spoofIP bool, logger bot.Logger, persist ...func(map[str
 	}
 
 	data := RequestData{}
+	musicU = normalizeMusicU(musicU)
 	if musicU != "" {
 		data.Cookies = []*http.Cookie{{Name: "MUSIC_U", Value: musicU}}
 		if logger != nil {
@@ -90,7 +91,7 @@ func New(musicU string, spoofIP bool, logger bot.Logger, persist ...func(map[str
 		}
 	} else {
 		if logger != nil {
-			logger.Warn("netease client initialized WITHOUT MUSIC_U cookie - lossless download may fail")
+			logger.Warn("netease client initialized WITHOUT MUSIC_U cookie (anonymous) - lossless/VIP audio unavailable")
 		}
 	}
 	data.Client = &http.Client{Timeout: 30 * time.Second}
@@ -362,7 +363,7 @@ func (c *Client) withRetry(ctx context.Context, fn func() error) error {
 			lastErr = err
 		}
 
-		if attempt == c.maxRetries {
+		if attempt == c.maxRetries || isNonRetryableAPIError(lastErr) {
 			break
 		}
 

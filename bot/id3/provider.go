@@ -19,6 +19,16 @@ type TagData struct {
 	CoverURL    string
 	Lyrics      string
 	Extra       map[string]any
+
+	// ISRC is the International Standard Recording Code. Written as TSRC
+	// (ID3v2), ISRC (Vorbis comments) or ----:com.apple.iTunes:ISRC (MP4).
+	ISRC string
+	// TrackTotal is the number of tracks on the disc/release. Written as the
+	// "n/total" part of TRCK/trkn, or TRACKTOTAL for Vorbis comments.
+	TrackTotal int
+	// DiscTotal is the number of discs in the release. Written as the
+	// "n/total" part of TPOS/disk, or DISCTOTAL for Vorbis comments.
+	DiscTotal int
 }
 
 type ID3TagProvider interface {

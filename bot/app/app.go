@@ -15,12 +15,15 @@ import (
 	"github.com/liuran001/MusicBot-Go/bot/dynplugin"
 	"github.com/liuran001/MusicBot-Go/bot/i18n"
 	"github.com/liuran001/MusicBot-Go/bot/id3"
+	"github.com/liuran001/MusicBot-Go/bot/library"
 	logpkg "github.com/liuran001/MusicBot-Go/bot/logger"
+	"github.com/liuran001/MusicBot-Go/bot/pipeline"
 	"github.com/liuran001/MusicBot-Go/bot/platform"
 	platformplugins "github.com/liuran001/MusicBot-Go/bot/platform/plugins"
 	"github.com/liuran001/MusicBot-Go/bot/recognize"
 	"github.com/liuran001/MusicBot-Go/bot/telegram"
 	"github.com/liuran001/MusicBot-Go/bot/telegram/handler"
+	"github.com/liuran001/MusicBot-Go/bot/web"
 	"github.com/liuran001/MusicBot-Go/bot/worker"
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
@@ -48,6 +51,15 @@ type App struct {
 	botHandler               *th.BotHandler
 	musicHandler             *handler.MusicHandler
 	debug                    *debugServer
+	// Built in Start before the Telegram early return so Web-only mode has
+	// them too (see library.go).
+	downloadService *download.DownloadService
+	id3Service      *id3.ID3Service
+	Library         *library.Service
+	// fetcher dedupes track / download-info lookups across library and web;
+	// Telegram's handler instance replaces it once Telegram starts.
+	fetcher *pipeline.Fetcher
+	web     *web.Server
 }
 
 func registerContribution(
@@ -117,9 +129,14 @@ func New(ctx context.Context, configPath string, build BuildInfo) (*App, error) 
 	pool := initWorkerPool(conf, log)
 	platformManager, dynManager, adminIDs, pluginTagProviders, adminCommands, pluginSettingDefinitions, recognizeService := initPluginRuntime(ctx, conf, log)
 
-	tele, err := initTelegramBot(conf, log)
-	if err != nil {
-		return nil, err
+	// Telegram is optional: without a usable BOT_TOKEN the app runs Web/API
+	// only (config.Validate already required WebListenAddr in that case).
+	var tele *telegram.Bot
+	if conf.TelegramEnabled() {
+		tele, err = initTelegramBot(conf, log)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return &App{
@@ -338,6 +355,14 @@ func (a *App) Start(ctx context.Context) error {
 		}
 	}
 
+	// Library before Web so HTTP handlers can depend on App.Library.
+	a.initMediaServices()
+	a.startLibrary(ctx)
+
+	if err := a.startWeb(ctx); err != nil {
+		return err
+	}
+
 	// Start recognition service first
 	if a.RecognizeService != nil {
 		if err := a.RecognizeService.Start(ctx); err != nil {
@@ -350,6 +375,13 @@ func (a *App) Start(ctx context.Context) error {
 				a.Logger.Info("audio recognition service started successfully")
 			}
 		}
+	}
+
+	if a.Telegram == nil {
+		if a.Logger != nil {
+			a.Logger.Info("telegram disabled (no BOT_TOKEN); running in Web/API-only mode", "web_listen_addr", a.Config.GetString("WebListenAddr"))
+		}
+		return nil
 	}
 
 	meCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -370,18 +402,8 @@ func (a *App) Start(ctx context.Context) error {
 		cacheDir = "./cache"
 	}
 
-	proxyAddr := strings.TrimSpace(a.Config.GetString("DownloadProxy"))
-
-	downloadService := download.NewDownloadService(download.DownloadServiceOptions{
-		Timeout:              time.Duration(a.Config.GetInt("DownloadTimeout")) * time.Second,
-		Proxy:                proxyAddr,
-		CheckMD5:             a.Config.GetBool("CheckMD5"),
-		MaxRetries:           a.Config.GetInt("DownloadMaxRetries"),
-		EnableMultipart:      a.Config.GetBool("EnableMultipartDownload"),
-		MultipartConcurrency: a.Config.GetInt("MultipartConcurrency"),
-		MultipartMinSize:     int64(a.Config.GetInt("MultipartMinSizeMB")) * 1024 * 1024,
-	})
-	id3Service := id3.NewID3Service(a.Logger)
+	downloadService := a.downloadService
+	id3Service := a.id3Service
 
 	tagProviders := a.TagProviders
 
@@ -511,6 +533,7 @@ func (a *App) Start(ctx context.Context) error {
 	}
 	musicHandler.Artist = &handler.ArtistHandler{PlatformManager: a.PlatformManager, RateLimiter: rateLimiter, ResourceLimiter: resourceLimiter, Logger: a.Logger}
 	a.musicHandler = musicHandler
+	a.shareLibraryFetcher(musicHandler)
 	musicHandler.StartWorker(ctx)
 
 	settingsHandler := &handler.SettingsHandler{
@@ -651,6 +674,9 @@ func (a *App) Start(ctx context.Context) error {
 // nothing is lost in the common case. StartupBacklogLimit sets the cutoff; 0
 // disables dropping entirely and always replays the queue.
 func (a *App) dropStaleBacklog(ctx context.Context) {
+	if a.Telegram == nil {
+		return
+	}
 	limit := a.Config.GetInt("StartupBacklogLimit")
 	if limit <= 0 {
 		return
@@ -744,6 +770,9 @@ func (a *App) effectiveBotProfile(lang string, f botProfileField, loc *i18n.Loca
 // config overrides and the i18n catalog; langCode is the Telegram
 // language_code to write under (empty = the default table).
 func (a *App) pushBotProfile(ctx context.Context, langCode, profileLang string) {
+	if a.Telegram == nil {
+		return
+	}
 	client := a.Telegram.Client()
 	loc := i18n.For(profileLang)
 
@@ -790,6 +819,9 @@ func (a *App) pushBotProfile(ctx context.Context, langCode, profileLang string) 
 // the [bot_profile.<lang>] config sections, falling back to the embedded i18n
 // catalog (see effectiveBotProfile).
 func (a *App) registerLocalizedCommands(ctx context.Context, enableRecognize bool) {
+	if a.Telegram == nil {
+		return
+	}
 	client := a.Telegram.Client()
 
 	buildCommands := func(loc *i18n.Localizer) []telego.BotCommand {
@@ -1014,6 +1046,8 @@ func (a *App) Shutdown(ctx context.Context) error {
 	}
 	a.debug = nil
 
+	a.shutdownWeb(ctx)
+
 	if a.botHandler != nil {
 		if err := a.botHandler.StopWithContext(ctx); err != nil {
 			if a.Logger != nil {
@@ -1039,6 +1073,8 @@ func (a *App) Shutdown(ctx context.Context) error {
 			}
 		}
 	}
+
+	a.closeLibrary(ctx)
 
 	if a.Pool != nil {
 		if err := a.Pool.Shutdown(ctx); err != nil {

@@ -1,4 +1,4 @@
-package handler
+package pipeline
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"sync/atomic"
 	"testing"
+
+	"github.com/liuran001/MusicBot-Go/bot/platform"
 )
 
 // TestResolveShortURLMemoisesRepeatedCalls covers the router hot path: the same
@@ -21,13 +23,13 @@ func TestResolveShortURLMemoisesRepeatedCalls(t *testing.T) {
 	}))
 	defer server.Close()
 
-	manager := newStubManager()
+	manager := platform.NewManager()
 	parsed, err := url.Parse(server.URL)
 	if err != nil {
 		t.Fatalf("parse server url: %v", err)
 	}
 	manager.Register(&shortLinkTestPlatform{
-		stubPlatform: newStubPlatform("soda"),
+		fakePlatform: newFakePlatform("soda"),
 		hosts:        []string{parsed.Hostname()},
 	})
 
@@ -35,12 +37,12 @@ func TestResolveShortURLMemoisesRepeatedCalls(t *testing.T) {
 	shortURLFailureCache.Delete(server.URL)
 
 	for i := range 5 {
-		resolved, err := resolveShortURL(context.Background(), manager, server.URL)
+		resolved, err := ResolveShortURL(context.Background(), manager, server.URL)
 		if err != nil {
-			t.Fatalf("call %d: resolveShortURL() error = %v", i, err)
+			t.Fatalf("call %d: ResolveShortURL() error = %v", i, err)
 		}
 		if resolved != finalURL {
-			t.Fatalf("call %d: resolveShortURL() = %q, want %q", i, resolved, finalURL)
+			t.Fatalf("call %d: ResolveShortURL() = %q, want %q", i, resolved, finalURL)
 		}
 	}
 	if got := hits.Load(); got != 1 {
@@ -69,13 +71,13 @@ func TestResolveShortURLCachesFailuresBriefly(t *testing.T) {
 	}))
 	defer server.Close()
 
-	manager := newStubManager()
+	manager := platform.NewManager()
 	parsed, err := url.Parse(server.URL)
 	if err != nil {
 		t.Fatalf("parse server url: %v", err)
 	}
 	manager.Register(&shortLinkTestPlatform{
-		stubPlatform: newStubPlatform("soda"),
+		fakePlatform: newFakePlatform("soda"),
 		hosts:        []string{parsed.Hostname()},
 	})
 
@@ -83,7 +85,7 @@ func TestResolveShortURLCachesFailuresBriefly(t *testing.T) {
 	shortURLFailureCache.Delete(server.URL)
 
 	for range 4 {
-		if resolved, _ := resolveShortURL(context.Background(), manager, server.URL); resolved != server.URL {
+		if resolved, _ := ResolveShortURL(context.Background(), manager, server.URL); resolved != server.URL {
 			t.Fatalf("failed resolution should fall back to the input, got %q", resolved)
 		}
 	}

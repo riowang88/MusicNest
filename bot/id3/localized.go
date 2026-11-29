@@ -13,8 +13,12 @@ import (
 // RewriteLocalizedNames updates only the localized display-name tags in an
 // existing audio file. Passing an empty name leaves that tag unchanged.
 func (s *ID3Service) RewriteLocalizedNames(audioPath, title, artist, album string) error {
-	if !isSupportedTagExtension(strings.ToLower(filepath.Ext(audioPath))) {
+	ext := strings.ToLower(filepath.Ext(audioPath))
+	if !isSupportedTagExtension(ext) {
 		return errors.New("unsupported audio format for tags")
+	}
+	if err := ensureTaglibCanRead(audioPath, ext); err != nil {
+		return err
 	}
 
 	tags := make(map[string][]string, 3)

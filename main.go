@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -66,14 +67,25 @@ func main() {
 	spotifyPass := flag.String("spotify-pass", "", "测试 device-free 的 OGG 路径：账号密码")
 	spotifyOgg := flag.Bool("spotify-ogg", false, "测试 device-free 的 OGG 路径（sp_dc → AP token，无 Widevine 设备，配合 -spotify-cookie）")
 	spotifyTrack := flag.String("spotify-track", "", "测试用的曲目 ID（默认 Mr. Brightside）")
+	hashPassword := flag.Bool("hash-password", false, "从标准输入读取密码，输出用于 AdminPasswordHash 的 bcrypt 哈希后退出")
 	flag.Parse()
+
+	if *hashPassword {
+		hashPasswordMain()
+		return
+	}
 
 	if created, err := ensureConfig(*configPath); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to write config file: %v\n", err)
 		os.Exit(1)
 	} else if created {
-		fmt.Fprintf(os.Stderr, "未找到配置文件，已生成默认配置: %s\n请填写 BOT_TOKEN 等必填项后重新启动。\n", *configPath)
-		os.Exit(0)
+		if strings.TrimSpace(os.Getenv(config.EnvName("WebListenAddr"))) == "" {
+			fmt.Fprintf(os.Stderr, "未找到配置文件，已生成默认配置: %s\n请填写 BOT_TOKEN（或设置 WebListenAddr 以仅运行 Web/API）后重新启动。\n", *configPath)
+			os.Exit(0)
+		}
+		// Web/API-only deployments configured purely via MUSICBOT_* env vars
+		// can start straight away on the generated template.
+		fmt.Fprintf(os.Stderr, "未找到配置文件，已生成默认配置: %s（已通过环境变量启用 Web/API，继续启动）\n", *configPath)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

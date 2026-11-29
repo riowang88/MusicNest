@@ -1,0 +1,136 @@
+# MusicNest 进度与计划
+
+> 最后更新：2026-11-29。本文件记录从 MusicBot-Go（Telegram Bot）改造为 NAS 自用音乐库的决策、已完成项和后续计划，供后续会话或协作者接续。
+
+## 目标
+
+一个 Docker 服务部署在 NAS 上，提供：
+
+1. Web UI（玻璃风，黑肤 / 白肤），go:embed 进二进制由 NAS 自托管。
+2. 搜索 / 下载 REST API，后续接小爱音箱、快捷指令等。
+3. 在线播放（未下载的歌也能听）与本地库播放。
+4. 下载落盘即刮削正确：`<Artist>/<Album>/NN Title.ext` + 同名 `.lrc` + 专辑 `cover.jpg`，标签完整。
+
+Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
+
+## 已定决策
+
+| 议题 | 决定 | 原因 |
+|---|---|---|
+| 前端交付 | 嵌入 Go 二进制，NAS 自托管 | claude.ai 上的 Artifact 是 https 页面，调用 NAS 局域网 http 接口会被浏览器拦截（混合内容、私有网络访问），且依赖 claude.ai 在线。Artifact 只用于视觉预览 |
+| 刮削 | 在 Go 内补齐，不接 music-tag-web | music-tag-web 是 Python/Django，无公开 API，许可证附加了禁止商用条款；它的数据源（网易/QQ/酷狗/酷我/咪咕）本项目已直接对接。下载时用源平台元数据写标签，比事后按标题模糊匹配更准 |
+| Telegram | 保留，改为可选 | 改动最小，便于继续合并上游 |
+| 目录结构 | `Artist/Album/NN Title` | Navidrome、Jellyfin、Plex、xiaomusic 都能直接识别 |
+| 项目名 | MusicNest | GitHub 仓库已改为 `riowang88/MusicNest`（仍是 `liuran001/MusicBot-Go` 的 fork） |
+| Go module 路径 | 保持 `github.com/liuran001/MusicBot-Go` | 改路径会让以后每次合并上游都在几乎所有文件上冲突 |
+| 视觉 | ElderTV glass 黑白两肤 | 取值来自 `ElderTV/docs/DESIGN-eldertv-glass.md`。网页字号按桌面/手机尺度，不用电视的 44sp；顶栏和播放条用 99% 不透明面板，不用 blur |
+| 权限 | 两级：listener / admin | 平台账号、cookie 属于敏感信息，只有 admin 会话能看能改；外部 API Key 只有 listener 权限 |
+| Navidrome | 可选伴随服务，不作为主播放器 | Navidrome 只能播放本地已下载文件，播不了未下载的在线曲目；主播放器是自带 Web UI（PWA） |
+
+## 已完成
+
+- [x] **Phase 0 视觉预览**：6 个画板（搜索、音乐库、歌单、下载队列、管理员·平台账号、手机正在播放），每个画板可在 Tweaks 里切黑肤 / 白肤。预览地址（私有）：https://claude.ai/artifact/5Pu64T4pe9diEt8c4RhWcE
+- [x] **改名 MusicNest**（commit `f64c1ea`，分支 `feat/musicnest`，PR [riowang88/MusicNest#1](https://github.com/riowang88/MusicNest/pull/1)）：二进制、Docker 镜像、compose 服务名、CI 产物、README、配置注释、4 种语言的 bot 名、Telegram inline 文案、酷狗验证页标题。
+  - 有意未改：Go module 路径、`musicbot-wrapper` 镜像名（compose 拉的是上游预构建镜像）、`docs/` 里的历史实测记录、上游脚本插件仓库链接。
+  - 验证：`go build ./...` 通过；i18n / config / telegram handler 测试通过；酷狗验证页前端测试 5/5；PR 上 CI 全部通过（test、5 个平台 build、docker 构建）。
+- [x] PR 已开启 Auto-fix（CI 失败、冲突、评审意见会自动唤醒会话处理）。
+- [x] **Phase 1 下载管线**（合并 `e28250c`）：新包 `bot/pipeline`，不依赖 telego。`Preparer.Prepare(ctx, plat, track, trackID, info, songInfo, progress)` 负责下载 → 归一化 → 封面 → 标签 → 完整性校验；`Resolver.ResolveQuery` 解析查询；`Fetcher` 承载 track / downloadInfo 的 singleflight，Telegram handler 通过 `MusicHandler.SharedFetcher()` 共享同一实例。`lyricPayloadFrom` 移为 `lyric.PayloadFrom`。handler 只保留 `pipeline_bridge.go` 里的薄转发和 Telegram 进度消息。验证：全量 `go test ./...` 通过，新增 11 个 pipeline 测试。
+- [x] **id3 标签扩展**（合并 `eefb4b5`）：`TagData` 新增 `ISRC`、`TrackTotal`、`DiscTotal`；mp3 写 TSRC / TRCK `n/total`，flac/ogg/opus 写 ISRC / TRACKTOTAL / DISCTOTAL，m4a 写 iTunes ISRC 与 trkn/disk 总数。新增 `.ogg`（Vorbis）、`.opus` 支持，未加依赖（go-taglib 原生支持）；Ogg FLAC 等其他 Ogg 编码明确拒绝。验证：`go test ./bot/id3` 通过，五种格式 ffprobe 读回均有标签。尚未接入：管线还没填新字段（Phase 2 做）。
+- [x] **Phase 5 代码 / 配置 / 部署部分**（合并 `fe10032`，修正 `df045d6`）：
+  - 只有在 Telegram 不可用且未设 `WebListenAddr` 时才报错。示例占位值 `YOUR_BOT_TOKEN` 视同未配置；无 token 时 `app` 不初始化 Telegram，`Start` 直接返回。
+  - 新配置项（默认值）：`WebListenAddr`(空) `AdminPasswordHash`(空) `ListenerPassword`(空) `ListenerAPIKey`(空) `OnlinePlayQuality`(high) `WebDefaultQuality`(lossless) `LibraryDir`(./music) `LibraryWriteLRC`(true) `LibraryLRCTranslation`(false) `LibraryConcurrency`(2)。均可用 `MUSICBOT_<KEY大写>` 覆盖，且优先于 ini。
+  - `LibraryDir` 在 `CacheDir` 内（含符号链接）时拒绝启动。
+  - Dockerfile `EXPOSE 8080`；compose 加 `8080` 端口、`./music:/music`、`user: ${PUID:-1000}:${PGID:-1000}`、可选 Navidrome（注释）。从 root 运行的旧版升级需先 `chown` 数据目录。
+  - 验证：config / app 测试通过；合并后实跑二进制，无 token + `MUSICBOT_WEBLISTENADDR` 启动日志显示 Web/API-only，SIGTERM 正常退出。**未验证**：本机无 Docker，`docker build` 未跑，留给 CI 和 NAS 部署。
+  - 遗留给 Phase 3：README 的 Web API / 小爱文档。（`downloadService` / `id3Service` 构建前移已在 Phase 2 完成。）
+- [x] **Phase 2 音乐库服务**（合并 `8eaae56`）：新包 `bot/library`。
+  - 接口：`New(Options)`、`Start`（重启恢复 queued/running 任务）、`Enqueue`、`Download`（同步）、`Subscribe` 事件流、`Job/Jobs/Cancel/Close`、`AbsPath`（拒绝越出库目录）。`Event` 含 job_id、state（queued/running/completed/failed/canceled）、outcome（downloaded/upgraded/existing）、进度字节、相对路径。
+  - 落盘：`<AlbumArtist>/<Album>/NN Title.ext`，多碟 `D-NN`，`cover.jpg` + `.lrc`（优先带时间轴的行）；先写 `LibraryDir/.incoming` 再 rename。跨平台路径撞车加 ` (平台)` 后缀。
+  - 去重与升级、补全（时长 ±3s 且标题归一化相等；曲号 / 碟号只从同名专辑候选取）。管线新增 `Preparer.TagHook`，填 ISRC / TrackTotal / DiscTotal，Telegram 不设该字段，行为不变。
+  - DB：`library_tracks`（platform+track_id 唯一、rel_path 唯一）、`download_jobs`。`App.Library` 在 Web-only 模式也会构建。
+  - 验证：全量测试通过；无 token 真实下载酷我 24610258，落到 `陈奕迅/精彩音乐汇/十年(Live).mp3`，ffprobe 标签齐全，`.lrc` 有时间轴，`cover.jpg` 500×500。
+  - 已知缺口：多碟专辑平台不给碟总数时命名会不一致（`01 X` 和 `2-01 X`）；缺字段时补全最多多花约 20s；纯 Telegram 部署也会创建 `./music/.incoming`；带曲号的 `NN Title` 只有单测覆盖，真实下载未覆盖（酷我不给曲号）。
+- [x] **Phase 3a Web 核心**（合并 `ac1dd0a`）：新包 `bot/web`，接口契约见 [`docs/api.md`](api.md)。
+  - 已实现：health、auth（login / logout / me）、platforms、search、resolve、tracks、play（直链 302 / 代理带 Range / DRM 源返回 409 `drm_download_required` / `?proxy=1`）、admin accounts（cookie 只返回掩码，导入时清洗回显）/ settings（可读写的安全子集，环境变量锁定的 key 只读）/ audit。
+  - 权限：bcrypt admin 密码 → HttpOnly SameSite=Lax 会话（DB 只存 token 的 SHA-256）+ CSRF；`ListenerPassword` 给 listener 会话；`ListenerAPIKey` 只给 listener 权限；登录失败限速返回 429。`-hash-password` 从 stdin 生成 bcrypt。
+  - 合并时调整：先启动 library 再启动 web，便于 3b 的 handler 依赖 `App.Library`。
+  - 验证：httptest 覆盖 401 / 403 / CSRF / 429 / cookie 不泄露 / 302 / 206；合并后实跑：无 token 启动，未登录 401，admin 登录返回 csrf_token，酷我搜索正常，酷我播放代理 206、首字节 `ID3`，SIGTERM 正常退出。会话分支另测过：酷狗 302 直链，Apple Music 409。
+  - 已知缺口：网易匿名不可用（插件把占位 `YOUR_MUSIC_U_COOKIE` 当成真 cookie；清空后 song URL 接口解析报错）；千千 CDN 403；settings 热更新用 viper `Set`，有并发读竞争；不信任 `X-Forwarded-For`，反代后限速按反代 IP 共享。（web 自建 Fetcher 的问题已在 3b 修复。）
+- [x] **Phase 3b 库 / 歌单 / SSE / quick**（合并于 `ac1dd0a` 之后的 merge commit）：
+  - 下载任务 CRUD 和 retry；`/api/events` SSE（`Last-Event-ID` 回放最近 256 条，25s 心跳，`X-Accel-Buffering: no`）。
+  - 库：list / get / stream / cover / lyrics，delete 仅 admin；全部经 `AbsPath`，`..`、绝对路径、`.incoming`、越界软链一律 403。
+  - `/api/play` 优先返回本地文件；新增在线歌词 `/api/lyrics/{p}/{id}`。
+  - 歌单：表在 `bot/db/playlist_models.go`；支持导入歌单 / 专辑链接、同步、整单下载、导出 m3u8 到 `LibraryDir/Playlists/`（相对路径）。分页取不全时标 `incomplete: true`，这种情况下同步不删条目。
+  - `/api/quick`：play 返回带 `?key=` 的 302，或 `format=json`；download 加入队列。优先命中库内曲目，再取第一个能播的搜索结果。
+  - library、web、Telegram 共用同一个 `pipeline.Fetcher`；README 新增「Web / API」章节。
+  - 验证：httptest 全覆盖，web 测试 `-race` 连跑 5 次通过；无 token 实跑酷我：SSE 走完 queued → done → library.added，库内 206；导入 15 首专辑后整单下载，4 首成功、11 首是付费曲失败，m3u8 的 4 行都指向真实文件；挂着 SSE 时 SIGTERM，0.11s 退出。
+  - 未验证：xiaomusic、真实音箱、快捷指令（xiaomusic 仓库已于 2026-06 归档，文档未提读 m3u8）。
+- [x] **Phase 4 前端**（合并，`web/` + `bot/web/static.go`）：
+  - 原生 ES modules，按内容哈希做版本化资源路径；SPA 回退，不吞 `/api/`；黑白两肤跟随系统，手动切换存 localStorage；PWA（SW 只缓存页面外壳）。
+  - 验证：浏览器实测登录、酷我搜索、在线播放（currentTime 推进，NAS 代理模式）、两套皮肤、375px 宽度、admin 页面、listener 看不到管理入口、401 跳登录；headless Chrome 验证 SW 和离线外壳。截图在 `docs/screenshots/`。
+  - 限制：局域网 http（非 localhost）下浏览器不开放 Service Worker，PWA 安装和离线外壳不可用，页面本身正常。
+- [x] **集成收尾**（合并 `22aac51`、`9cb0d40`）：
+  - 后端：`MUSICBOT_DEFAULTPLATFORM` / `MUSICBOT_SEARCHFALLBACKPLATFORM` 可覆盖，空值忽略；`play?resolve=1` 返回 `{mode: local|direct|proxy, url, proxy_url, …}`，不碰音频；429 响应体带 `retry_after_seconds`；`/api/library/artists`、`/api/library/albums` 聚合，tracks 的 limit 上限 500；下载 `error_code` 取值 unavailable / auth_required / drm / rate_limited / network / verify_failed / other / canceled；平台返回的 HTML 清洗后截断到 300 字。
+  - 前端：浏览器对真实二进制跑通，依次是：搜索 → 下载（SSE 实时到「已入库」）→ 库中出现 → 本地播放（标识「本地」，拖动进度正常）→ 库内曲目和在线曲目的同步歌词都会滚动 → 建歌单、导入酷我专辑、整单下载 → 导出 m3u8（相对路径正确）→ admin 页面 → 375px 宽度。albums / artists / resolve 的字段名已核对，与后端一致。
+  - compose 默认 `MUSICBOT_DEFAULTPLATFORM: kuwo`。
+- [x] **体验打磨**（合并 `d719a34`）：SSE 下载进度节流推送；任务入队时标题 / 歌手写入数据库，重启后不丢；缺专辑 / 歌手时用 `未知专辑` / `未知歌手`；歌单导入补封面；下载完成发 `playlist.updated`；去掉 `retry_after` 别名。
+- [x] **网易匿名修复**（合并 `fd7e6a6`）：
+  - 根因：出口 IP 被网易风控（`-462`），接口本身没变。本机代理出口在新加坡，必触发；直连家宽一开始可用，连续请求约 18 次后也被封。
+  - 修复：占位或空的 `music_u` 视为未配置；非 200 的 `code` 转成带类型的错误：`-462` / `-460` → `ErrRateLimited`（Web 返回 429），`301` → `ErrAuthRequired`（409）；这两类错误不再重试。
+  - 匿名实测：搜索、详情、歌词可用；歌曲 URL 因 IP 一直被封**未验证**，留到 NAS 上测。
+- [x] **合并后本地最终验收**（`d719a34`）：无 token 启动 → 登录 → `POST /api/downloads`（酷我 158975210）→ SSE 收到 queued、4 条 running 进度、done、library.added → 落盘 `文武贝/探清水河 (钢琴曲)/卡农(钢琴曲).mp3` + `.lrc` + `cover.jpg`，ffprobe 读出 title / artist / album / album_artist / date → 库内播放 206 → 前端首页 200 → SIGTERM 正常退出。全量 `go test ./...` 通过。
+
+## 待办（按顺序）
+
+### Phase 1 — 抽出无 Telegram 的下载管线 `bot/pipeline/`
+- `Prepare(ctx, plat, track, trackID, info, progress)`：从 `downloadAndPrepareFromPlatform`（`bot/telegram/handler/music.go` 约 2031 行）搬出下载 → 归一化 → 封面（`prepareCoverFiles`）→ 标签（`embedTrackTags` / `buildFallbackTagData`）→ `download.VerifyFullAudio`。
+- `ResolveQuery`：从 `resolveTrackFromQuery` + `buildSearchOrder` 抽出，去掉 `*telego.Message` 依赖。
+- 复用 `getTrackSingleflight` / `getDownloadInfoSingleflight`；`lyricPayloadFrom` 移到 `bot/lyric`。
+- 只做“搬出 + 调用”，不重写逻辑；现有 handler 测试全过即为不回归。
+
+### Phase 2 — 音乐库服务 `bot/library/`
+- 从 CacheDir 移到 `LibraryDir`，按 `Artist/Album/NN Title.ext` 落盘，多碟 `D-NN`；写 `cover.jpg` 和 `.lrc`。
+- `bot/id3` 补 ISRC、TRACKTOTAL，支持 `.ogg/.opus`（需实测）。
+- 缺字段补全：album/year/trackNo 为空时跨平台搜，时长 ±3s 且标题归一化相等才采纳，只填空字段。
+- 去重与升级：同 platform+trackID 已有不低于请求的音质就直接返回，更高音质替换旧文件。
+- 新表 `LibraryTrackModel`、`DownloadJobModel`；任务队列复用 `bot/worker`，进度走 SSE。
+- 校验 `LibraryDir` 不在 `CacheDir` 内（缓存清理会删 CacheDir）。
+
+### Phase 3 — HTTP API `bot/web/` + 权限 / 歌单 / 在线播放
+- 标准库 `net/http`，生命周期照 `bot/app/debug.go`。
+- 接口：search、resolve、downloads、events(SSE)、library（stream/cover/lyrics，支持 Range）、play、quick（给小爱用）、playlists、admin/accounts、admin/settings、auth。
+- 权限：admin 密码（bcrypt）+ HttpOnly session + CSRF；`ListenerAPIKey` 只能访问 listener 接口；cookie 永不回传明文；登录失败限速；admin 操作审计。
+- 歌单：本地歌单表，条目不要求已下载；导入平台歌单 / 专辑、重新同步、整单下载；导出 `.m3u8` 到 `LibraryDir/Playlists/`。
+- 在线播放：已在库 → 本地文件；无特殊请求头、无自定义解密下载器、不强制分片 → 302 跳官方 CDN 直链；需要 Referer 等 → NAS 代理；Apple Music / Spotify（Widevine）→ 先下载再播；直链失败自动带 `?proxy=1` 重试。
+
+### Phase 4 — 前端 `web/`（go:embed）
+- 原生 ES modules + CSS 变量，按预览画板移植；黑白两肤跟随系统并可手动切换。
+- listener 页面：搜索、链接导入、歌单、下载队列、音乐库；admin 页面：平台账号、设置、API Key、审计日志。
+- 底部播放条：队列、同步歌词、来源标识、Media Session；PWA。
+
+### Phase 5 — Telegram 可选 + 配置 + 部署
+- `config.Validate` 仅在未配 `WebListenAddr` 时要求 `BOT_TOKEN`；`app` 对 Telegram 判空。
+- 新配置项：`WebListenAddr`、`AdminPasswordHash`、`ListenerPassword`、`ListenerAPIKey`、`OnlinePlayQuality`、`LibraryDir`、`LibraryWriteLRC`、`LibraryLRCTranslation`、`LibraryConcurrency`、`WebDefaultQuality`；新 key 支持 `MUSICBOT_*` 环境变量覆盖。
+- Dockerfile `EXPOSE 8080`；compose 加端口、`/music` 卷、`user: PUID:PGID`，附可选 Navidrome。
+- README 补 Web/API 文档和小爱接入说明（建议与 xiaomusic 共用 `/music`，具体接法实施时再核实）。
+
+### 端到端验证
+1. 无 `BOT_TOKEN` 启动，搜索 → 下载 → 文件落到正确路径，`ffprobe` 核对标签，`.lrc` 与 `cover.jpg` 存在。
+2. 浏览器：在线播放（网易/酷我应为 302 直链，B站走代理）、库中播放拖动进度、歌词滚动、两套皮肤、手机宽度。
+3. 歌单导入 → 在线播放 → 整单下载 → `.m3u8` 生成。
+4. 权限：未登录或 listener key 访问 admin 接口被拒；账号接口无明文 cookie；登录限速生效。
+5. 带 `BOT_TOKEN` 启动，Telegram 功能不回归。
+6. 多架构镜像构建成功，NAS 上文件属主为 PUID。
+
+## 发布与镜像
+
+- CI（`.github/workflows/ci.yml`）只推 **GHCR**，不推 Docker Hub：`ghcr.io/riowang88/musicnest`。
+- PR 只构建不推送；push 到 `main` 推 `latest`、分支名、`sha-xxxx` 标签；打 tag 推同名标签并创建 Release（附 5 个平台的二进制包）。
+- 架构：`linux/amd64`、`linux/arm64`。
+- 待确认：GHCR 新建的包默认可能是私有的，NAS 拉取前需在 GitHub 包设置里改为公开，或在 NAS 上 `docker login ghcr.io`。
+
+## 其他待处理
+
+- 本地目录仍叫 `~/Documents/MusicBot-Go`，可在当前会话结束后改名。
+- [x] GitHub 仓库描述已改为 MusicNest（2026-11-29）。原指向上游 Telegram bot 的 homepage 已清空。
+- 酷狗风控验证目前依赖 Cloudflare Worker 中转，本期不改。

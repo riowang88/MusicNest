@@ -130,7 +130,7 @@ cmd_queue = "查看下载与发送队列"
 cmd_about = "版本与插件信息"
 
 # --- bot profile (setMyName / setMyShortDescription / setMyDescription) ---
-bot_name = "MusicBot-Go 音乐机器人"
+bot_name = "MusicNest 音乐机器人"
 bot_short_description = "多平台音乐 / 歌词下载机器人"
 bot_description = "发送歌曲名或链接，即可搜索和下载音乐。支持网易云音乐、QQ音乐等多个平台。"
 
@@ -156,7 +156,7 @@ help_example_search = "起风了 qq"
 help_section_admin = "🛠 管理员命令"
 help_arg_track = "歌名|链接"
 help_arg_keyword = "关键词"
-about_title = "MusicBot-Go"
+about_title = "MusicNest"
 about_version = "版本"
 about_source = "源码"
 about_plugins = "插件"

@@ -1,0 +1,251 @@
+// Admin: platform accounts, settings, API key, audit log. Admin sessions only.
+
+import { h, clear, icon, toast, promptDialog, fmtDate, QUALITY_LABEL } from '../ui.js';
+import { get, post, patch, errorText, ApiError } from '../api.js';
+import { navigate } from '../router.js';
+import { errorNotice } from './common.js';
+
+const TABS = [
+  ['accounts', '平台账号'],
+  ['settings', '设置'],
+  ['apikey', 'API 密钥'],
+  ['audit', '操作日志'],
+];
+
+export function adminPage(main, { params }) {
+  const tab = TABS.some(([k]) => k === params.tab) ? params.tab : 'accounts';
+  const body = h('section.stack');
+  clear(main,
+    h('div.subnav', { role: 'tablist', 'aria-label': '管理' }, TABS.map(([k, l]) =>
+      h('button.chip', { type: 'button', role: 'tab', 'aria-selected': String(k === tab), 'aria-pressed': String(k === tab), onClick: () => navigate('/admin/' + k) }, l))),
+    body);
+  const run = { accounts, settings, apikey, audit }[tab];
+  run(body).catch((err) => {
+    if (err instanceof ApiError && err.status === 403) clear(body, h('div.tile.notice', h('span.danger', '没有权限：需要管理员会话。')));
+    else if (err?.status !== 401) clear(body, errorNotice(err));
+  });
+}
+
+// ---------- accounts ----------
+
+async function accounts(body) {
+  clear(body, head('平台账号', '登录状态决定可下载的音质。Cookie 只保存在 NAS 本地，页面只显示状态与掩码，不会回传明文。'), h('div.empty', '加载中…'));
+  const data = await get('/admin/accounts');
+  const grid = h('div.grid');
+  for (const acc of data.accounts || []) grid.append(accountCard(acc));
+  clear(body, head('平台账号', '登录状态决定可下载的音质。Cookie 只保存在 NAS 本地，页面只显示状态与掩码，不会回传明文。'), grid);
+
+  function accountCard(acc) {
+    const card = h('div.tile.card', { dataset: { platform: acc.platform } });
+    fill(card, acc);
+    return card;
+  }
+
+  function fill(card, acc) {
+    const st = acc.status;
+    let badge;
+    if (acc.status_error) badge = h('span.st.warn', '状态查询失败');
+    else if (!st) badge = h('span.st.muted', '不支持查询');
+    else if (st.logged_in) badge = h('span.st.good', '✓ 已登录');
+    else badge = h('span.st.muted', '未登录');
+    const creds = (acc.credentials || []);
+    const msg = h('div.muted', { style: { fontSize: '14px', minHeight: '0' }, role: 'status' });
+    clear(card,
+      h('div.row', { style: { justifyContent: 'space-between' } }, h('span', { style: { fontSize: '18px', fontWeight: 700 } }, acc.display_name || acc.platform), badge),
+      st && (st.nickname || st.user_id) ? kv('账号', [st.nickname, st.user_id ? `(${st.user_id})` : ''].filter(Boolean).join(' ')) : null,
+      st?.summary ? kv('状态', st.summary) : null,
+      st?.expires_at ? kv('过期', fmtDate(st.expires_at)) : null,
+      acc.status_error ? h('div.warn', { style: { fontSize: '14px', lineHeight: 1.5 } }, clip(typeof acc.status_error === 'string' ? acc.status_error : (acc.status_error.message || JSON.stringify(acc.status_error)))) : null,
+      creds.length ? h('div', h('div.k', '凭据'), creds.map((c) =>
+        h('div.mono', { style: { marginTop: '2px' } }, `${c.key} = `, c.configured ? `${c.masked}（${c.length} 字符）` : h('span.muted', '未配置')))) : h('div.muted', { style: { fontSize: '14px' } }, '无需凭据'),
+      msg,
+      h('div.row',
+        acc.can_check_cookie ? h('button.btn', { type: 'button', onClick: (e) => check(e.currentTarget, msg) }, '检查') : null,
+        acc.can_import_cookie ? h('button.btn.acc', { type: 'button', onClick: () => importCookie(card, acc) }, '导入 Cookie') : null),
+    );
+  }
+
+  async function check(btn, msg) {
+    const card = btn.closest('.card');
+    btn.disabled = true;
+    msg.textContent = '检查中…';
+    try {
+      const r = await post(`/admin/accounts/${encodeURIComponent(card.dataset.platform)}/check`);
+      msg.className = r.ok ? 'good' : 'danger';
+      const full = (r.ok ? '✓ ' : '✗ ') + (r.message || (r.ok ? '有效' : '无效'));
+      msg.textContent = clip(full);
+      msg.title = full;
+    } catch (err) {
+      msg.className = 'danger';
+      msg.textContent = clip(errorText(err));
+      msg.title = errorText(err);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function importCookie(card, acc) {
+    const cookie = await promptDialog(`导入 Cookie · ${acc.display_name || acc.platform}`, {
+      multiline: true, okLabel: '导入', placeholder: 'MUSIC_U=…; __csrf=…',
+      hint: '从浏览器开发者工具复制完整 Cookie。只发送到这台 NAS，保存到配置文件；页面和审计日志都不会显示原文。',
+    });
+    if (!cookie?.trim()) return;
+    try {
+      const r = await post(`/admin/accounts/${encodeURIComponent(acc.platform)}/cookie`, { cookie: cookie.trim() });
+      toast(r.message || (r.updated ? 'Cookie 已更新' : '未更新'));
+      if (r.account) fill(card, r.account);
+    } catch (err) {
+      toast(`导入失败：${errorText(err)}`, 'err');
+    }
+  }
+}
+
+// ---------- settings ----------
+
+const SETTING_LABEL = {
+  DefaultPlatform: ['默认平台', '链接和关键词解析时优先使用'],
+  SearchFallbackPlatform: ['回退平台', '默认平台搜不到时再试'],
+  OnlinePlayQuality: ['在线播放音质', '在线播放未下载的歌曲时请求的音质'],
+  WebDefaultQuality: ['默认下载音质', 'API 下载未指定音质时使用'],
+  LibraryWriteLRC: ['写入 .lrc 歌词', '下载时在音频旁写同名歌词文件'],
+  LibraryLRCTranslation: ['歌词包含翻译', '.lrc 中附带翻译行'],
+  LibraryConcurrency: ['同时下载数', '音乐库下载并发数'],
+};
+
+async function settings(body) {
+  clear(body, head('设置', '只开放一组安全设置。密码、API 密钥、监听地址、库路径在配置文件或环境变量里修改。'), h('div.empty', '加载中…'));
+  let data = await get('/admin/settings');
+  render();
+
+  function render() {
+    const draft = { ...data.values };
+    const rows = Object.keys(data.values).map((key) => settingRow(key, data.values[key], data.meta?.[key] || {}, (v) => { draft[key] = v; }));
+    const save = h('button.btn.primary', { type: 'submit' }, '保存');
+    const form = h('form.stack', {
+      onSubmit: async (e) => {
+        e.preventDefault();
+        const changed = {};
+        for (const [k, v] of Object.entries(draft)) if (v !== data.values[k]) changed[k] = v;
+        if (!Object.keys(changed).length) { toast('没有改动'); return; }
+        save.disabled = true;
+        try {
+          data = await patch('/admin/settings', { values: changed });
+          const restart = Object.keys(changed).some((k) => data.meta?.[k]?.restart_required);
+          toast(restart ? '已保存，部分设置需重启后完全生效' : '已保存');
+          render();
+        } catch (err) {
+          toast(`保存失败：${errorText(err)}`, 'err');
+          save.disabled = false;
+        }
+      },
+    }, rows, h('div.row', { style: { justifyContent: 'flex-end' } }, save));
+    const ro = data.readonly || {};
+    clear(body,
+      head('设置', '只开放一组安全设置。密码、API 密钥、监听地址、库路径在配置文件或环境变量里修改。'),
+      form,
+      h('h2.sub', { style: { marginTop: '24px' } }, '只读信息'),
+      h('div.tile.card', h('div.kv',
+        kvPair('Web 监听地址', ro.web_listen_addr),
+        kvPair('音乐库目录', ro.library_dir),
+        kvPair('Telegram', ro.telegram_enabled ? '已启用' : '未启用（纯 Web 模式）'),
+        kvPair('管理员密码', ro.admin_password_set ? '已设置' : '未设置'),
+        kvPair('收听密码', ro.listener_password_set ? '已设置' : '未设置'),
+        kvPair('API 密钥', ro.listener_api_key?.configured ? `${ro.listener_api_key.masked}（${ro.listener_api_key.length} 字符）` : '未设置'))));
+  }
+}
+
+function settingRow(key, value, meta, onChange) {
+  const [label, hint] = SETTING_LABEL[key] || [key, ''];
+  const locked = !!meta.env_locked;
+  const id = 'set-' + key;
+  let control;
+  const type = meta.type || (typeof value === 'boolean' ? 'bool' : typeof value === 'number' ? 'int' : 'string');
+  if (type === 'bool') {
+    let cur = !!value;
+    const btn = h('button.chip', { type: 'button', id, disabled: locked, 'aria-pressed': String(cur), onClick: () => { cur = !cur; btn.setAttribute('aria-pressed', String(cur)); btn.textContent = cur ? '开' : '关'; onChange(cur); } }, cur ? '开' : '关');
+    control = btn;
+  } else if (type === 'enum' && Array.isArray(meta.options)) {
+    control = h('select.field', { id, disabled: locked, onChange: (e) => onChange(e.target.value) },
+      meta.options.map((o) => h('option', { value: o, selected: o === value }, QUALITY_LABEL[o] ? `${QUALITY_LABEL[o]}（${o}）` : o)));
+  } else if (type === 'int') {
+    control = h('input.field', { id, type: 'number', value: String(value ?? ''), min: meta.min, max: meta.max, step: 1, disabled: locked, style: { width: '120px' }, onInput: (e) => onChange(Number(e.target.value)) });
+  } else {
+    control = h('input.field', { id, value: String(value ?? ''), disabled: locked, onInput: (e) => onChange(e.target.value) });
+  }
+  return h('div.setting.tile',
+    h('div', h('label.label', { for: id }, label), h('div.hint', [hint, meta.restart_required ? '需重启生效' : '', locked ? '被环境变量锁定' : ''].filter(Boolean).join(' · '))),
+    h('div.control', locked ? h('span.tag', icon('lock', 12), 'MUSICBOT_' + key.toUpperCase()) : null, control));
+}
+
+// ---------- API key ----------
+
+async function apikey(body) {
+  clear(body, head('API 密钥', '给小爱音箱、快捷指令等使用。只有 listener 权限：能搜索、播放、下载、管理歌单，不能访问管理页面。'), h('div.empty', '加载中…'));
+  const data = await get('/admin/settings');
+  const key = data.readonly?.listener_api_key;
+  const origin = location.origin;
+  clear(body,
+    head('API 密钥', '给小爱音箱、快捷指令等使用。只有 listener 权限：能搜索、播放、下载、管理歌单，不能访问管理页面。'),
+    h('div.tile.card',
+      h('div.k', '当前密钥'),
+      h('div.row', h('span.mono', { style: { border: '1px solid var(--line)', borderRadius: '14px', padding: '10px 14px' } },
+        key?.configured ? key.masked : '未设置'), key?.configured ? h('span.muted', `${key.length} 字符`) : null),
+      h('p.muted', { style: { margin: 0, lineHeight: 1.6 } },
+        '密钥在配置文件的 ', h('span.mono', 'ListenerAPIKey'), ' 或环境变量 ', h('span.mono', 'MUSICBOT_LISTENERAPIKEY'), ' 中设置，修改后重启生效。出于安全考虑，页面不显示明文，也不能在这里重新生成。')),
+    h('div.tile.card',
+      h('div', { style: { fontSize: '18px', fontWeight: 700 } }, '用法示例'),
+      example('请求头', `curl -H 'X-API-Key: <密钥>' '${origin}/api/search?q=晴天'`),
+      example('一步播放（小爱 / 快捷指令）', `${origin}/api/quick?q=晴天&key=<密钥>`),
+      example('一步下载', `${origin}/api/quick?q=晴天&action=download&key=<密钥>`),
+      h('p.muted', { style: { margin: 0, fontSize: '13px', lineHeight: 1.5 } }, '?key= 会出现在访问日志里，只在局域网使用。')));
+}
+
+function example(label, code) {
+  return h('div', h('div.k', label), h('div.mono', { style: { wordBreak: 'break-all', marginTop: '4px', userSelect: 'all' } }, code));
+}
+
+// ---------- audit ----------
+
+const ACTION_LABEL = {
+  'auth.login': '管理员登录',
+  'auth.login_failed': '登录失败',
+  'auth.logout': '退出登录',
+  'account.cookie_import': '导入 Cookie',
+  'account.cookie_check': '检查 Cookie',
+  'settings.update': '修改设置',
+  'library.delete': '删除音乐库曲目',
+};
+
+async function audit(body) {
+  const list = h('div.tile.card', { style: { gap: 0 } });
+  const more = h('div.row', { style: { justifyContent: 'center' } });
+  clear(body, head('操作日志', '管理员登录、Cookie 导入与检查、设置修改、删除音乐库曲目。不含 Cookie 或密码明文。'), list, more);
+  let before = null;
+  let first = true;
+  async function page() {
+    const data = await get('/admin/audit', { limit: 50, before: before ?? undefined });
+    if (first) { list.replaceChildren(); first = false; }
+    for (const e of data.entries || []) {
+      list.append(h('div.log',
+        h('span.muted', fmtDate(e.created_at)),
+        h('span', e.actor || '—'),
+        h('span' + (e.success ? '' : '.danger'), [ACTION_LABEL[e.action] || e.action, e.target ? ` · ${e.target}` : '', e.detail && e.action === 'settings.update' ? ` · ${e.detail}` : ''].join('')),
+        h('span.muted.mono', { style: { fontSize: '12px' } }, e.ip || '')));
+    }
+    if (!list.children.length) list.append(h('div.empty', '还没有记录'));
+    before = data.next_before;
+    clear(more, before != null ? h('button.btn', { type: 'button', onClick: () => page().catch((err) => toast(errorText(err), 'err')) }, '加载更早') : null);
+  }
+  list.append(h('div.empty', '加载中…'));
+  await page();
+}
+
+// ---------- helpers ----------
+
+function head(title, lead) {
+  return h('div.page-head', h('div', h('h1.title', title), h('p.lead', lead)));
+}
+function kv(k, v) { return h('div', h('div.k', k), h('div.v', { title: String(v) }, clip(v))); }
+// Upstream errors can embed whole HTML pages; keep cards readable.
+function clip(s, n = 160) { s = String(s ?? ''); return s.length > n ? s.slice(0, n) + '…' : s; }
+function kvPair(k, v) { return [h('div.muted', k), h('div.mono', v == null || v === '' ? '—' : String(v))]; }
