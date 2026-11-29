@@ -83,7 +83,7 @@ function setup({ states, submissions = [], autoLoadScripts = true }) {
       },
     },
     body: { classList: { add: value => bodyClasses.add(value) } },
-    title: '酷狗验证 · MusicBot',
+    title: '酷狗验证 · MusicNest',
   };
   const wasm_bindgen = async () => {};
   wasm_bindgen.run = () => {};
@@ -206,7 +206,7 @@ test('component completion and a stale pending poll cannot overwrite submitted s
   submittedPage.button.onclick();
   submittedPage.captchaCallbacks[0]({ ret: 0, ticket: 'ticket', randstr: 'randstr' });
   await flush();
-  assert.equal(submittedPage.title, '酷狗验证 · MusicBot');
+  assert.equal(submittedPage.title, '酷狗验证 · MusicNest');
   assert.equal(submittedPage.bodyClasses.has('test-mode'), false);
   assert.equal(submittedPage.modeLabel.textContent, '酷狗音乐 · 安全验证');
   assert.equal(submittedPage.headline.textContent, '完成验证，继续听歌。');
@@ -226,7 +226,7 @@ test('test mode is clearly labelled and a verified submit response uses test-onl
   });
   await flush();
 
-  assert.equal(page.title, '验证码测试 · MusicBot');
+  assert.equal(page.title, '验证码测试 · MusicNest');
   assert.equal(page.bodyClasses.has('test-mode'), true);
   assert.equal(page.modeLabel.textContent, '验证码测试');
   assert.equal(page.headline.textContent, '测试安全验证流程');

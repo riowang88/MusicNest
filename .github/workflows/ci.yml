@@ -91,18 +91,18 @@ jobs:
           CGO_ENABLED: 0
         run: |
           mkdir -p dist/package
-          go build -trimpath -ldflags "-X main.versionName=${{ steps.build_meta.outputs.version }} -X main.commitSHA=${{ steps.build_meta.outputs.commit }} -X main.buildTime=${{ steps.build_meta.outputs.build_time }}" -o "dist/package/musicbot-go-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" .
+          go build -trimpath -ldflags "-X main.versionName=${{ steps.build_meta.outputs.version }} -X main.commitSHA=${{ steps.build_meta.outputs.commit }} -X main.buildTime=${{ steps.build_meta.outputs.build_time }}" -o "dist/package/musicnest-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" .
           cp README.md config_example.ini dist/package/
           if [ "${{ matrix.goos }}" = "windows" ]; then
-            (cd dist/package && zip -r "../musicbot-go-${{ matrix.goos }}-${{ matrix.goarch }}.zip" .)
+            (cd dist/package && zip -r "../musicnest-${{ matrix.goos }}-${{ matrix.goarch }}.zip" .)
           else
-            (cd dist/package && tar -czf "../musicbot-go-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" .)
+            (cd dist/package && tar -czf "../musicnest-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" .)
           fi
       - name: Upload artifact
         uses: actions/upload-artifact@v6
         with:
-          name: musicbot-go-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/musicbot-go-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goos == 'windows' && '.zip' || '.tar.gz' }}
+          name: musicnest-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/musicnest-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goos == 'windows' && '.zip' || '.tar.gz' }}
 
   docker:
     runs-on: ubuntu-latest
@@ -131,7 +131,7 @@ jobs:
         id: meta_full
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository_owner }}/musicbot-go
+          images: ghcr.io/${{ github.repository_owner }}/musicnest
           tags: |
             type=ref,event=branch
             type=ref,event=tag

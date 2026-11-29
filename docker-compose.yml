@@ -1,10 +1,10 @@
 services:
-  musicbot-go:
+  musicnest:
     build:
       context: .
       dockerfile: Dockerfile
       target: full
-    container_name: musicbot-go
+    container_name: musicnest
     restart: unless-stopped
     working_dir: /app/workdir
     command: ["-c", "/app/workdir/config.ini"]

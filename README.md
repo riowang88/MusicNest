@@ -1,6 +1,8 @@
-# MusicBot-Go
+# MusicNest
 
-多平台音乐下载与分享的 Telegram Bot。支持发送链接自动解析或关键词搜索下载歌曲、歌词与专辑封面，具备完整的音质匹配、试听拦截、限流调度与插件化扩展能力。
+自托管的多平台音乐库：搜索、下载、刮削与在线播放，可部署在 NAS 上（Web/API 开发中），同时保留 Telegram Bot。
+
+> Fork 自 [liuran001/MusicBot-Go](https://github.com/liuran001/MusicBot-Go)。原项目是多平台音乐下载与分享的 Telegram Bot。支持发送链接自动解析或关键词搜索下载歌曲、歌词与专辑封面，具备完整的音质匹配、试听拦截、限流调度与插件化扩展能力。
 
 ---
 
@@ -14,7 +16,7 @@
 
 ## 项目介绍
 
-MusicBot-Go 是一个专为 Telegram 设计的高性能多平台音乐机器人，基于 [XiaoMengXinX/Music163bot-Go](https://github.com/XiaoMengXinX/Music163bot-Go) 进行插件化架构重构，支持对接国内外主流音乐流媒体及开放音乐平台。
+MusicNest 的上游 MusicBot-Go 是一个专为 Telegram 设计的高性能多平台音乐机器人，基于 [XiaoMengXinX/Music163bot-Go](https://github.com/XiaoMengXinX/Music163bot-Go) 进行插件化架构重构，支持对接国内外主流音乐流媒体及开放音乐平台。
 
 ### 核心特性
 - **多平台聚合**：集成 15+ 主流音乐与音频平台，覆盖检索、直链解析、歌词同步与封面提取。
@@ -105,13 +107,13 @@ docker compose up -d
 ```bash
 # 1. 克隆代码并编译
 git clone https://github.com/liuran001/MusicBot-Go.git
-cd MusicBot-Go
-go build -o MusicBot-Go
+cd MusicNest
+go build -o MusicNest
 
 # 2. 准备配置并运行
 cp config_example.ini config.ini
 # 编辑 config.ini
-./MusicBot-Go -c config.ini
+./MusicNest -c config.ini
 ```
 
 ---
@@ -177,7 +179,7 @@ wvd_path = /path/to/device.wvd    # Widevine L3 设备私钥文件路径
 
 ## 开发说明
 
-MusicBot-Go 提供了高度解耦的插件体系，开发者可以方便地添加新平台支持或扩展解析功能：
+MusicNest 提供了高度解耦的插件体系，开发者可以方便地添加新平台支持或扩展解析功能：
 
 ### 1. 动态脚本插件（免编译）
 适用于轻量扩展、第三方解析接入或快速实验：

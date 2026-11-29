@@ -35,7 +35,7 @@
     testModeKnown = true;
     testMode = next;
     if (!testMode) return;
-    document.title = '验证码测试 · MusicBot';
+    document.title = '验证码测试 · MusicNest';
     document.body.classList.add('test-mode');
     modeLabel.textContent = '验证码测试';
     headline.textContent = '测试安全验证流程';
