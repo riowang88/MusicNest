@@ -405,7 +405,14 @@ func TestLoginRateLimit(t *testing.T) {
 	if resp.Header.Get("Retry-After") == "" {
 		t.Fatal("missing Retry-After")
 	}
-	expectStatus(t, resp, http.StatusTooManyRequests, "rate_limited")
+	body := expectStatus(t, resp, http.StatusTooManyRequests, "rate_limited")
+	var limited struct {
+		RetryAfter int `json:"retry_after_seconds"`
+	}
+	_ = json.Unmarshal([]byte(body), &limited)
+	if strconv.Itoa(limited.RetryAfter) != resp.Header.Get("Retry-After") || limited.RetryAfter <= 0 {
+		t.Fatalf("retry_after_seconds = %d, header %q", limited.RetryAfter, resp.Header.Get("Retry-After"))
+	}
 
 	h.now = h.now.Add(16 * time.Minute)
 	h.login(testAdminPassword)

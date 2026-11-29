@@ -228,8 +228,10 @@ type loginRequest struct {
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	if wait := s.limiter.blockedFor(ip); wait > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds()+0.999)))
-		writeError(w, http.StatusTooManyRequests, "rate_limited", "too many failed logins; try again later")
+		secs := int(wait.Seconds() + 0.999)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		writeErrorWith(w, http.StatusTooManyRequests, "rate_limited", "too many failed logins; try again later",
+			map[string]any{"retry_after_seconds": secs, "retry_after": secs})
 		return
 	}
 	var req loginRequest

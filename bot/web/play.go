@@ -32,7 +32,18 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	}
 	extra := map[string]any{"platform": platName, "track_id": trackID}
 
-	if s.serveLibraryHit(w, r, platName, trackID) {
+	resolve := r.URL.Query().Get("resolve") == "1"
+	if row := s.libraryHit(r.Context(), platName, trackID); row != nil {
+		if resolve {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"mode": "local", "platform": platName, "track_id": trackID,
+				"url":              withKey(r, fmt.Sprintf("/api/library/tracks/%d/stream", row.ID), nil),
+				"library_track_id": row.ID, "quality": row.Quality, "format": row.Format,
+			})
+			return
+		}
+		w.Header().Set(playModeHeader, "library")
+		s.serveLibraryFile(w, r, row.RelPath, contentTypeForFormat(row.Format))
 		return
 	}
 
@@ -87,7 +98,28 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	forceProxy := r.URL.Query().Get("proxy") == "1"
-	if !forceProxy && len(info.Headers) == 0 && info.MaxChunkSize <= 0 {
+	direct := !forceProxy && len(info.Headers) == 0 && info.MaxChunkSize <= 0
+	if resolve {
+		// Report the decision without touching the CDN, so the player can
+		// set <audio src> once. The proxy URL is the fallback for a direct
+		// link the browser cannot play (CORS-free <audio> rarely needs it).
+		proxyParams := url.Values{"proxy": {"1"}, "quality": {quality.String()}}
+		proxyURL := withKey(r, playPath(platName, trackID), proxyParams)
+		out := map[string]any{
+			"mode": "proxy", "platform": platName, "track_id": trackID,
+			"url": proxyURL, "proxy_url": proxyURL,
+			"quality": info.Quality.String(), "format": info.Format,
+		}
+		if info.Size > 0 {
+			out["size"] = info.Size
+		}
+		if direct {
+			out["mode"], out["url"] = "direct", target
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	if direct {
 		w.Header().Set(playModeHeader, "direct")
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, target, http.StatusFound)
@@ -319,4 +351,24 @@ func contentTypeForFormat(format string) string {
 	default:
 		return "application/octet-stream"
 	}
+}
+
+// playPath is /api/play/{platform}/{id} with each segment escaped.
+func playPath(platName, trackID string) string {
+	return "/api/play/" + url.PathEscape(platName) + "/" + escapeSegments(trackID)
+}
+
+// withKey appends params, plus ?key= when the caller authenticated with an
+// API key (it cannot send headers on the follow-up request either).
+func withKey(r *http.Request, p string, params url.Values) string {
+	if params == nil {
+		params = url.Values{}
+	}
+	if pr := principalFrom(r.Context()); pr != nil && pr.Via == viaAPIKey {
+		params.Set("key", requestAPIKey(r, true))
+	}
+	if enc := params.Encode(); enc != "" {
+		p += "?" + enc
+	}
+	return p
 }

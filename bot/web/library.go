@@ -37,6 +37,8 @@ type DataStore interface {
 	GetLibraryTrackByID(ctx context.Context, id uint) (*db.LibraryTrackModel, error)
 	DeleteLibraryTrack(ctx context.Context, id uint) error
 	ListLibraryTracksFiltered(ctx context.Context, q db.LibraryTrackQuery) ([]db.LibraryTrackModel, int64, error)
+	ListLibraryArtists(ctx context.Context, q db.LibraryAggregateQuery) ([]db.LibraryArtist, int64, error)
+	ListLibraryAlbums(ctx context.Context, q db.LibraryAggregateQuery) ([]db.LibraryAlbum, int64, error)
 
 	GetDownloadJob(ctx context.Context, id uint) (*db.DownloadJobModel, error)
 	ListDownloadJobsPage(ctx context.Context, states []string, outcomes []string, beforeID uint, limit int) ([]db.DownloadJobModel, error)
@@ -190,22 +192,20 @@ func (s *Server) serveLibraryFile(w http.ResponseWriter, r *http.Request, rel, c
 	http.ServeContent(w, r, filepath.Base(abs), st.ModTime(), f)
 }
 
-// serveLibraryHit plays the library copy of a source track when one exists.
-// It reports whether it answered the request.
-func (s *Server) serveLibraryHit(w http.ResponseWriter, r *http.Request, platName, trackID string) bool {
+// libraryHit returns the library row for a source track when its file is
+// present, or nil.
+func (s *Server) libraryHit(ctx context.Context, platName, trackID string) *db.LibraryTrackModel {
 	if !s.libraryEnabled() {
-		return false
+		return nil
 	}
-	row, err := s.opts.Data.GetLibraryTrack(r.Context(), platName, trackID)
+	row, err := s.opts.Data.GetLibraryTrack(ctx, platName, trackID)
 	if err != nil || row == nil {
-		return false
+		return nil
 	}
 	if _, _, err := s.libraryFile(row.RelPath); err != nil {
-		return false // file vanished: fall back to online playback
+		return nil // file vanished: fall back to online playback
 	}
-	w.Header().Set(playModeHeader, "library")
-	s.serveLibraryFile(w, r, row.RelPath, contentTypeForFormat(row.Format))
-	return true
+	return row
 }
 
 func parseUintParam(raw string) (uint, bool) {
@@ -276,6 +276,88 @@ func (s *Server) handleLibraryList(w http.ResponseWriter, r *http.Request) {
 		out = append(out, toLibraryTrackDTO(&rows[i]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tracks": out, "total": total})
+}
+
+// aggregateQuery parses q / artist / sort / limit / offset for the artist
+// and album listings; it answers 400 itself.
+func aggregateQuery(w http.ResponseWriter, r *http.Request) (db.LibraryAggregateQuery, bool) {
+	v := r.URL.Query()
+	q := db.LibraryAggregateQuery{Q: v.Get("q"), Artist: v.Get("artist"), Sort: strings.TrimSpace(v.Get("sort")), Limit: 100}
+	switch q.Sort {
+	case "", "name", "added":
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", "sort must be name or added")
+		return q, false
+	}
+	if raw := v.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "limit must be a positive integer")
+			return q, false
+		}
+		q.Limit = min(n, 500)
+	}
+	if raw := v.Get("offset"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "offset must be a non-negative integer")
+			return q, false
+		}
+		q.Offset = n
+	}
+	return q, true
+}
+
+func coverURL(r *http.Request, id *uint) any {
+	if id == nil {
+		return nil
+	}
+	return withKey(r, fmt.Sprintf("/api/library/tracks/%d/cover", *id), nil)
+}
+
+func (s *Server) handleLibraryArtists(w http.ResponseWriter, r *http.Request) {
+	q, ok := aggregateQuery(w, r)
+	if !ok {
+		return
+	}
+	rows, total, err := s.opts.Data.ListLibraryArtists(r.Context(), q)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, a := range rows {
+		out = append(out, map[string]any{
+			"name": a.Name, "track_count": a.TrackCount, "album_count": a.AlbumCount,
+			"cover_track_id": a.CoverTrackID, "cover_url": coverURL(r, a.CoverTrackID),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"artists": out, "total": total})
+}
+
+func (s *Server) handleLibraryAlbums(w http.ResponseWriter, r *http.Request) {
+	q, ok := aggregateQuery(w, r)
+	if !ok {
+		return
+	}
+	rows, total, err := s.opts.Data.ListLibraryAlbums(r.Context(), q)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, a := range rows {
+		item := map[string]any{
+			"album": a.Album, "album_artist": a.AlbumArtist, "track_count": a.TrackCount,
+			"duration_ms":    int64(a.DurationSec) * 1000,
+			"cover_track_id": a.CoverTrackID, "cover_url": coverURL(r, a.CoverTrackID),
+		}
+		if a.Year > 0 {
+			item["year"] = a.Year
+		}
+		out = append(out, item)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"albums": out, "total": total})
 }
 
 func (s *Server) handleLibraryGet(w http.ResponseWriter, r *http.Request) {

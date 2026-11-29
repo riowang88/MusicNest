@@ -45,7 +45,7 @@
 
 ### 1.4 登录限速
 
-- 按客户端 IP（`RemoteAddr`，不信任 `X-Forwarded-For`）计数：15 分钟内失败 5 次后，该 IP 的登录请求在窗口结束前一律返回 `429 rate_limited`，带 `Retry-After`（秒）。成功登录清零该 IP 的计数。
+- 按客户端 IP（`RemoteAddr`，不信任 `X-Forwarded-For`）计数：15 分钟内失败 5 次后，该 IP 的登录请求在窗口结束前一律返回 `429 rate_limited`，带 `Retry-After`（秒）；响应体顶层同时带 `retry_after_seconds`（整数秒，与头一致；另有同值别名 `retry_after`，当前前端读的是它）。成功登录清零该 IP 的计数。
 - 放在反向代理后时所有客户端共用代理 IP 的计数，限速会更严，这是有意的保守行为。
 
 ### 1.5 审计
@@ -138,6 +138,8 @@
 | 3b | GET | `/api/library/tracks/{id}/cover` | listener |
 | 3b | GET | `/api/library/tracks/{id}/lyrics` | listener |
 | 3b | DELETE | `/api/library/tracks/{id}` | admin |
+| 3b | GET | `/api/library/artists` | listener |
+| 3b | GET | `/api/library/albums` | listener |
 | 3b | GET/POST | `/api/playlists` | listener |
 | 3b | GET/PATCH/DELETE | `/api/playlists/{id}` | listener |
 | 3b | POST | `/api/playlists/{id}/items` | listener |
@@ -181,7 +183,11 @@
 { "role": "admin", "csrf_token": "b64url...", "expires_at": "2026-11-30T00:00:00Z" }
 ```
 
-失败 → `401 invalid_credentials`；限速 → `429 rate_limited`。
+失败 → `401 invalid_credentials`；限速 → `429 rate_limited`：
+
+```json
+{ "error": { "code": "rate_limited", "message": "..." }, "retry_after_seconds": 840, "retry_after": 840 }
+```
 
 ### `POST /api/auth/logout` — 会话 + CSRF
 
@@ -268,6 +274,27 @@
 - 前端约定：直链播放失败（`<audio>` error）时自动用 `?proxy=1` 重试一次。
 - 409 响应体额外带 `platform`、`track_id`，前端据此提示"先下载"并可直接调 `POST /api/downloads`。
 
+#### `?resolve=1`：只问决策，不拉音频
+
+同一接口加 `resolve=1` 时不返回音频、不请求 CDN，只返回 `200` JSON，前端据此一次设好 `<audio src>`，不必先探测再播：
+
+```json
+{ "mode": "direct", "platform": "kugou", "track_id": "123",
+  "url": "https://cdn.example/x.mp3",
+  "proxy_url": "/api/play/kugou/123?proxy=1&quality=high",
+  "quality": "high", "format": "mp3", "size": 4194304 }
+```
+
+| `mode` | `url` 指向 | 说明 |
+|---|---|---|
+| `local` | `/api/library/tracks/{id}/stream` | 已在库；另带 `library_track_id`，`quality`/`format` 为库内文件的 |
+| `direct` | 官方 CDN 直链 | 直链有时效，拿到后尽快用；失败时改用 `proxy_url` |
+| `proxy` | `/api/play/...?proxy=1&quality=...`（同 `proxy_url`） | 需要 NAS 代理（带 Referer 等或强制分片） |
+
+- 用 API Key 鉴权时，返回的站内 URL 带上同一个 `?key=`；会话鉴权不带。
+- 错误与不带 `resolve` 时完全一样（DRM → `409 drm_download_required`，自定义下载器 → `409 download_required`，平台错误按 §2）。这一步仍会调平台接口拿下载信息（拿到播放地址必须如此），只是不碰音频本身。
+- `quality` 是平台实际给出的音质，可能低于请求。`size` 平台给出时才有。
+
 ```json
 { "error": { "code": "drm_download_required", "message": "applemusic streams are DRM-protected; download the track to the library first" },
   "platform": "applemusic", "track_id": "123" }
@@ -316,6 +343,7 @@
   "library_track_id": null,
   "path": "Artist/Album/03 Song.flac",
   "error": null,
+  "error_code": null,
   "created_at": "...",
   "updated_at": "..."
 }
@@ -323,7 +351,22 @@
 
 - `id` 形如 `j_<数字>`；路径参数和 `before` 也接受纯数字。
 - `status`：`queued` | `running` | `done` | `failed` | `canceled` | `skipped`（库里已有不低于请求音质的同一曲目）。
-- `error` 失败时为 `{ "code": "download_failed", "message": "<原因>" }`，取消时为 `{ "code": "canceled", ... }`，否则 `null`。
+- 服务端实际发出的 `status` 就是上面这六个值（`completed` 是库内部状态，对外一律映射为 `done` 或 `skipped`）。
+- `error` 失败时为 `{ "code": <error_code>, "message": "<原因>" }`，取消时为 `{ "code": "canceled", "message": "canceled" }`，否则 `null`。顶层 `error_code` 与 `error.code` 相同（无错误时 `null`），方便直接分支。
+- `error_code` 取值（由错误文本归类，识别不了的为 `other`）：
+
+  | error_code | 含义 | 前端建议 |
+  |---|---|---|
+  | `unavailable` | 付费、下架、地区限制、找不到 | 提示换平台或换版本 |
+  | `auth_required` | 需要登录 / cookie / VIP / 人机验证 | 提示管理员检查平台账号 |
+  | `drm` | Widevine / 解密失败 | 提示该源暂不可下 |
+  | `rate_limited` | 平台限流 | 稍后重试 |
+  | `network` | 超时、连接失败、上游 5xx | 可直接重试 |
+  | `verify_failed` | 下载到的音频时长与目录不符（试听片段、截断） | 换音质或换平台 |
+  | `other` | 其它 | 显示 `message` |
+  | `canceled` | 用户取消 | — |
+
+  （此前所有失败都是 `download_failed`；该值不再出现。）
 - `title` / `artist` / `album` 在排队时来自平台元数据（异步获取，刚创建时可能为空串），完成后来自库内记录；`path`（相对 `LibraryDir`）只在完成后出现。
 - `progress.total` 未知时为 0。
 
@@ -422,7 +465,34 @@ data: {"type":"library.added","track":{...LibraryTrack...}}
 - `q`：空格分隔的多个词，每个词都要命中标题、艺人、专辑或专辑艺人之一（子串、不分大小写仅限 ASCII）。
 - `artist`：精确匹配艺人或专辑艺人；`album`：精确匹配专辑。
 - `sort`：`added`（默认，新的在前）| `title` | `artist`（专辑艺人、专辑、碟号、曲号）。
-- `limit` 默认 100、上限 500；`offset` 默认 0。
+- `limit` 默认 100、上限 500（超过按 500 截断）；`offset` 默认 0。
+
+### `GET /api/library/artists?q=&sort=name|added&limit=&offset=` — listener
+
+按专辑艺人聚合（没有专辑艺人的曲目按曲目艺人归类，与磁盘目录一致）：
+
+```json
+{ "artists": [ { "name": "陈奕迅", "track_count": 3, "album_count": 2,
+                 "cover_track_id": 2, "cover_url": "/api/library/tracks/2/cover" } ],
+  "total": 2 }
+```
+
+- `q`：空格分隔多个词，每个都要是艺人名的子串。`sort`：`name`（默认）| `added`（最近入库的在前）。`limit` 默认 100、上限 500。
+- `cover_track_id` 是该艺人某首带封面曲目的 id（无则 `null`），`cover_url` 为对应封面地址（API Key 鉴权时带 `?key=`）。
+- 列该艺人的曲目：`/api/library/tracks?artist=<name>`；专辑：`/api/library/albums?artist=<name>`。
+
+### `GET /api/library/albums?artist=&q=&sort=name|added&limit=&offset=` — listener
+
+按（专辑，专辑艺人）聚合：
+
+```json
+{ "albums": [ { "album": "U87", "album_artist": "陈奕迅", "year": 2005, "track_count": 2,
+                "duration_ms": 200000, "cover_track_id": 2, "cover_url": "/api/library/tracks/2/cover" } ],
+  "total": 1 }
+```
+
+- `artist` 精确匹配专辑艺人；`q` 每个词须命中专辑名或专辑艺人。`sort`：`name`（默认，按专辑艺人、专辑）| `added`。`limit` 默认 100、上限 500。`year` 无则省略。
+- 列专辑曲目：`/api/library/tracks?album=<album>&artist=<album_artist>&sort=artist`。
 
 ### `GET /api/library/tracks/{id}` — listener → LibraryTrack
 
@@ -566,6 +636,7 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 }
 ```
 
+- 平台返回的文字（`status.summary`、`status_error`、导入/检查的 `message`）先脱敏，再去掉 HTML（整页错误页只保留 `<title>` 和可见文字）、合并空白、截到 300 字符。
 - **cookie、token 等凭据永不明文返回**。`credentials` 只列配置文件里看起来是凭据的键（名字含 `cookie`、`token`、`music_u`、`sp_dc`、`key`、`secret`、`password`），`masked` 在长度 ≥ 16 时为 `••••` + 末 4 位，否则只有 `••••`；示例占位值（`YOUR_...`）算未配置。
 - `status` 来自平台的 `AccountStatus`，不支持的平台为 `null`；查询失败写在 `status_error`。
 

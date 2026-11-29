@@ -14,7 +14,10 @@ import (
 func IsEnvOverridden(key string) bool {
 	for _, k := range envOverridableKeys {
 		if strings.EqualFold(k, key) {
-			_, ok := os.LookupEnv(EnvName(k))
+			v, ok := os.LookupEnv(EnvName(k))
+			if _, skip := envSkipEmptyKeys[k]; skip && strings.TrimSpace(v) == "" {
+				return false // ignored by applyEnvOverrides
+			}
 			return ok
 		}
 	}

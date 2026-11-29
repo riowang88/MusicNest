@@ -130,7 +130,9 @@ func (s *Server) redact(name, text string, extra ...string) string {
 	for _, secret := range secrets {
 		text = strings.ReplaceAll(text, secret, "[redacted]")
 	}
-	return credentialPairPattern.ReplaceAllString(text, "$1$2[redacted]")
+	// Redact first (on the full text), then strip HTML and truncate: some
+	// platforms return their whole upstream error page as the message.
+	return sanitizeUpstreamText(credentialPairPattern.ReplaceAllString(text, "$1$2[redacted]"))
 }
 
 func (s *Server) buildAccount(ctx context.Context, name string) accountDTO {
