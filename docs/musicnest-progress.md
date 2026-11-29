@@ -144,6 +144,16 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - YouTube Music 状态检查从 NAS 发出会超过 6s 超时，卡片显示「检查超时」。NAS 宿主机访问 music.youtube.com 本身正常（0.7s），慢的是插件的检查调用，未深究。
 - **顺带修复**：`bot/config` 插件配置的读写竞争。Web 导入会在运行中改配置，而后台状态探测同时在读；现在 `GetPluginConfig` 返回加锁拷贝，`GetPlugin{String,Int,Bool}` 也加了锁，`-race` 通过。
 
+### 按平台代理 + YouTube Music 超时（2026-11-29）
+- **YouTube 超时根因：DNS 污染**。路由器的 DNS（192.168.31.1）给 music.youtube.com / www.youtube.com / www.google.com 返回假地址（`157.240.7.20`、`2001::1`），直连时卡在 TCP 连 `[2001::1]:443`，直到 6s 超时。走 NAS 的 flclash `http://192.168.31.18:7777` 时 200 / 0.55s，出口 SG。之前在 NAS 宿主机上测到「直连 0.46s」，很可能宿主机流量被 flclash 接管，容器内并不是（推测，部署后用「测试连接」确认）。
+- **按平台代理**：
+  - 账号页顶部有全局代理；每张卡有可折叠的「网络」区，API 路由可选跟随全局 / 直连 / 自定义（http / https / socks5），存为插件配置 `proxy_mode`，由 `ResolveAPIProxyConfig` 统一解析。
+  - 下载路由用新键 `download_proxy`：跟随全局 / 直连 / 与 API 相同 / 自定义 URL。下载服务按请求所属平台选代理，入库和 Telegram 都生效；不属于任何平台的请求（如封面）走全局 `DownloadProxy`，全局设置也会立即生效。
+  - youtubemusic、spotify（含 Widevine 链路）改完立即生效，其他平台标「重启后生效」。代理密码只存不回传，审计里只记路由。
+- **测试连接**：用该平台实际生效的路由请求平台首页和 `ipinfo.io/json`，显示状态码、延迟、实际连接的地址、出口国家 / 网络（IP 掩码）；失败时指出卡在 DNS / TCP / TLS / 等待响应哪一步。
+- **YouTube 检查**：每次 HTTP 调用按阶段计时并写日志，状态探测上限 5s，失败原因显示在卡片上。
+- 验证：全量测试通过，config / web / download 跑了 `-race`；会话从同一局域网的 Mac 复现了 DNS 污染，并验证走 flclash 后检查从超时（5000ms）降到 684ms。
+
 ### 仍未验证 / 待办
 - 网易：NAS 出口被风控时，用智能粘贴导入 MUSIC_U，然后验证搜索、302 直链和下载。
 - 端到端第 5 项：带 `BOT_TOKEN` 启动，确认 Telegram 不回归。handler 测试全过，但没用真实 token 跑过。
