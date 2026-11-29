@@ -69,7 +69,11 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - 原生 ES modules，按内容哈希做版本化资源路径；SPA 回退，不吞 `/api/`；黑白两肤跟随系统，手动切换存 localStorage；PWA（SW 只缓存页面外壳）。
   - 验证：浏览器实测登录、酷我搜索、在线播放（currentTime 推进，NAS 代理模式）、两套皮肤、375px 宽度、admin 页面、listener 看不到管理入口、401 跳登录；headless Chrome 验证 SW 和离线外壳。截图在 `docs/screenshots/`。
   - 限制：局域网 http（非 localhost）下浏览器不开放 Service Worker，PWA 安装和离线外壳不可用，页面本身正常。
-- [ ] **集成收尾（进行中）**：前端对接 3b 真实接口并在浏览器跑通全流程；后端补 `MUSICBOT_DEFAULTPLATFORM` 环境变量覆盖、`play?resolve=1`、429 响应体带 retry_after、库 artists/albums 聚合、下载 `error_code`、清洗 B站检查返回的上游 HTML。
+- [x] **集成收尾**（合并 `22aac51`、`9cb0d40`）：
+  - 后端：`MUSICBOT_DEFAULTPLATFORM` / `MUSICBOT_SEARCHFALLBACKPLATFORM` 可覆盖，空值忽略；`play?resolve=1` 返回 `{mode: local|direct|proxy, url, proxy_url, …}`，不碰音频；429 响应体带 `retry_after_seconds`；`/api/library/artists`、`/api/library/albums` 聚合，tracks 的 limit 上限 500；下载 `error_code` 取值 unavailable / auth_required / drm / rate_limited / network / verify_failed / other / canceled；平台返回的 HTML 清洗后截断到 300 字。
+  - 前端：浏览器对真实二进制跑通，依次是：搜索 → 下载（SSE 实时到「已入库」）→ 库中出现 → 本地播放（标识「本地」，拖动进度正常）→ 库内曲目和在线曲目的同步歌词都会滚动 → 建歌单、导入酷我专辑、整单下载 → 导出 m3u8（相对路径正确）→ admin 页面 → 375px 宽度。albums / artists / resolve 的字段名已核对，与后端一致。
+  - compose 默认 `MUSICBOT_DEFAULTPLATFORM: kuwo`。
+- [ ] **体验打磨（进行中）**：SSE 只收到 100% 那一条进度；重启后失败任务的标题丢失；缺专辑时文件夹叫 `Unknown Album`；酷我专辑导入的条目没有封面；下载完成不发 `playlist.updated`。
 - [ ] **网易匿名修复（进行中）**：本机 IP 触发网易风控 `-462`，仍在取证。
 
 ## 待办（按顺序）
