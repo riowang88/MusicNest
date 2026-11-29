@@ -130,14 +130,31 @@ func upsertGlobalINIKeys(path string, pairs map[string]string) error {
 			sep := strings.IndexByte(entry, 0)
 			extra = append(extra, fmt.Sprintf("%s = %s", entry[:sep], entry[sep+1:]))
 		}
-		// Insert after the last non-blank global line so the new keys stay in
-		// the global region; existing blank lines before the first header keep
-		// separating it. With no blank line there, add one.
+		// Insert after the last global key/value content, skipping trailing
+		// blank lines and a comment block that introduces the first section
+		// (e.g. "# netease plugin" right above [plugins.netease]).
+		isBlank := func(i int) bool { return strings.TrimSpace(lines[i]) == "" }
+		isComment := func(i int) bool {
+			t := strings.TrimSpace(lines[i])
+			return strings.HasPrefix(t, "#") || strings.HasPrefix(t, ";")
+		}
 		at := end
-		for at > 0 && strings.TrimSpace(lines[at-1]) == "" {
+		for at > 0 && isBlank(at-1) {
 			at--
 		}
-		if at == end && end < len(lines) {
+		if end < len(lines) {
+			c := at
+			for c > 0 && isComment(c-1) {
+				c--
+			}
+			if c < at && c > 0 && isBlank(c-1) {
+				at = c
+				for at > 0 && isBlank(at-1) {
+					at--
+				}
+			}
+		}
+		if at < len(lines) && !isBlank(at) {
 			extra = append(extra, "")
 		}
 		newLines := make([]string, 0, len(lines)+len(extra))
