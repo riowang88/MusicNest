@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -190,8 +191,14 @@ func handleAccountLogin(ctx context.Context, manager platform.Manager, args stri
 				defer pollCancel()
 				session.Poll(pollCtx, func(update platform.QRLoginUpdate, err error) {
 					if err != nil {
-						if err == context.DeadlineExceeded {
+						if errors.Is(err, context.DeadlineExceeded) {
 							editQRMessageCaption(b, sent, tr(i18n.WithLocalizer(context.Background(), loc), "adm_qr_timeout", map[string]any{"Platform": platformName}), true)
+							return
+						}
+						// Surface other poll failures (e.g. netease -462 risk
+						// control) instead of leaving the QR caption unchanged.
+						if msg := sanitizeSensitiveText(strings.TrimSpace(err.Error())); msg != "" {
+							editQRMessageCaption(b, sent, msg, true)
 						}
 						return
 					}
