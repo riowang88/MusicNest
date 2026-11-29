@@ -22,6 +22,8 @@ services:
       # MUSICBOT_* 环境变量优先于 config.ini。设置 WebListenAddr 后 BOT_TOKEN 可留空（仅 Web/API 模式）。
       MUSICBOT_WEBLISTENADDR: ":8080"
       MUSICBOT_LIBRARYDIR: /music
+      # 网易云不登录时常被风控，默认搜索平台改用酷我；配好网易 cookie 后可改回 netease。
+      MUSICBOT_DEFAULTPLATFORM: kuwo
     # bot 通过 compose 网络访问 wrapper。在 config.ini 中设置：
     #   [plugins.applemusic]
     #   wrapper_host = wrapper

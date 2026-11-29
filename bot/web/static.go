@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	cacheImmutable = "public, max-age=31536000, immutable"
+	cacheImmutable  = "public, max-age=31536000, immutable"
 	cacheRevalidate = "no-cache"
 )
 
