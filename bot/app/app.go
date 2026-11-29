@@ -22,6 +22,7 @@ import (
 	"github.com/liuran001/MusicBot-Go/bot/recognize"
 	"github.com/liuran001/MusicBot-Go/bot/telegram"
 	"github.com/liuran001/MusicBot-Go/bot/telegram/handler"
+	"github.com/liuran001/MusicBot-Go/bot/web"
 	"github.com/liuran001/MusicBot-Go/bot/worker"
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
@@ -54,6 +55,7 @@ type App struct {
 	downloadService *download.DownloadService
 	id3Service      *id3.ID3Service
 	Library         *library.Service
+	web                      *web.Server
 }
 
 func registerContribution(
@@ -349,6 +351,14 @@ func (a *App) Start(ctx context.Context) error {
 		}
 	}
 
+	// Library before Web so HTTP handlers can depend on App.Library.
+	a.initMediaServices()
+	a.startLibrary(ctx)
+
+	if err := a.startWeb(ctx); err != nil {
+		return err
+	}
+
 	// Start recognition service first
 	if a.RecognizeService != nil {
 		if err := a.RecognizeService.Start(ctx); err != nil {
@@ -362,9 +372,6 @@ func (a *App) Start(ctx context.Context) error {
 			}
 		}
 	}
-
-	a.initMediaServices()
-	a.startLibrary(ctx)
 
 	if a.Telegram == nil {
 		if a.Logger != nil {
@@ -1034,6 +1041,8 @@ func (a *App) Shutdown(ctx context.Context) error {
 		a.Logger.Warn("failed to stop pprof listener", "error", err)
 	}
 	a.debug = nil
+
+	a.shutdownWeb(ctx)
 
 	if a.botHandler != nil {
 		if err := a.botHandler.StopWithContext(ctx); err != nil {

@@ -1,0 +1,264 @@
+// Package web serves the MusicNest HTTP API (docs/api.md) over the standard
+// library's net/http. It has no Telegram dependency.
+package web
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/liuran001/MusicBot-Go/bot/config"
+	"github.com/liuran001/MusicBot-Go/bot/db"
+	"github.com/liuran001/MusicBot-Go/bot/pipeline"
+	"github.com/liuran001/MusicBot-Go/bot/platform"
+)
+
+// Config is the subset of *config.Config the server reads and writes.
+type Config interface {
+	GetString(key string) string
+	GetInt(key string) int
+	GetBool(key string) bool
+	GetPluginConfig(name string) (config.PluginConfig, bool)
+	SetGlobalKeys(pairs map[string]string) error
+}
+
+// Store persists sessions and the admin audit log. *db.Repository implements it.
+type Store interface {
+	CreateWebSession(ctx context.Context, s *db.WebSessionModel) error
+	FindWebSession(ctx context.Context, id string, now time.Time) (*db.WebSessionModel, error)
+	TouchWebSession(ctx context.Context, id string, now time.Time) error
+	DeleteWebSession(ctx context.Context, id string) error
+	DeleteExpiredWebSessions(ctx context.Context, now time.Time) (int64, error)
+	AppendWebAudit(ctx context.Context, entry *db.WebAuditLogModel) error
+	ListWebAudit(ctx context.Context, limit int, beforeID uint) ([]db.WebAuditLogModel, error)
+}
+
+// Logger is the logging surface the server needs.
+type Logger interface {
+	Info(msg string, args ...any)
+	Warn(msg string, args ...any)
+	Error(msg string, args ...any)
+}
+
+// Options configures a Server.
+type Options struct {
+	Config    Config
+	Platforms platform.Manager
+	Store     Store
+	Logger    Logger
+	// Fetcher dedupes track / download-info lookups. Nil creates a private one.
+	Fetcher *pipeline.Fetcher
+	// Version is reported by /api/health.
+	Version string
+	// TelegramEnabled is reported by /api/health and settings.
+	TelegramEnabled bool
+	// HTTPClient performs proxied playback requests. Nil uses a default.
+	HTTPClient *http.Client
+	// EnvLocked reports whether a setting is pinned by an environment
+	// variable. Nil uses config.IsEnvOverridden.
+	EnvLocked func(key string) bool
+	// Static, when set, serves every non-/api path (the embedded frontend).
+	Static http.Handler
+	// Now overrides the clock in tests.
+	Now func() time.Time
+}
+
+// Server is the MusicNest HTTP API.
+type Server struct {
+	opts    Options
+	fetcher *pipeline.Fetcher
+	client  *http.Client
+	limiter *loginLimiter
+	handler http.Handler
+
+	secretsMu   sync.Mutex
+	seenSecrets map[string]map[string]struct{}
+
+	mu          sync.Mutex
+	server      *http.Server
+	addr        string
+	stopJanitor context.CancelFunc
+}
+
+// New builds a Server. It does not listen; call Start or use Handler.
+func New(opts Options) *Server {
+	if opts.Fetcher == nil {
+		opts.Fetcher = &pipeline.Fetcher{}
+	}
+	if opts.EnvLocked == nil {
+		opts.EnvLocked = config.IsEnvOverridden
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	client := opts.HTTPClient
+	if client == nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.ResponseHeaderTimeout = 20 * time.Second
+		client = &http.Client{Transport: transport}
+	}
+	s := &Server{
+		opts:    opts,
+		fetcher: opts.Fetcher,
+		client:  client,
+		limiter: newLoginLimiter(5, 15*time.Minute, opts.Now),
+	}
+	s.handler = s.routes()
+	return s
+}
+
+// Handler returns the root handler (useful for httptest).
+func (s *Server) Handler() http.Handler { return s.handler }
+
+// Addr returns the bound address after Start.
+func (s *Server) Addr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.addr
+}
+
+// Start listens on addr and serves in the background.
+func (s *Server) Start(addr string) error {
+	listener, err := net.Listen("tcp", strings.TrimSpace(addr))
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Handler:           s.handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		// No WriteTimeout: proxied playback is a long streaming response.
+		IdleTimeout: 120 * time.Second,
+	}
+	janitorCtx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	s.server = srv
+	s.addr = listener.Addr().String()
+	s.stopJanitor = cancel
+	s.mu.Unlock()
+
+	go s.sessionJanitor(janitorCtx)
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.logError("web server stopped", "error", err)
+		}
+	}()
+	s.logInfo("web api listening", "addr", listener.Addr().String())
+	return nil
+}
+
+// Shutdown stops the listener. A nil receiver or a server that never started
+// is a no-op.
+func (s *Server) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	srv, cancel := s.server, s.stopJanitor
+	s.server, s.stopJanitor = nil, nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if srv == nil {
+		return nil
+	}
+	return srv.Shutdown(ctx)
+}
+
+func (s *Server) sessionJanitor(ctx context.Context) {
+	if s.opts.Store == nil {
+		return
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		if _, err := s.opts.Store.DeleteExpiredWebSessions(ctx, s.opts.Now()); err != nil && ctx.Err() == nil {
+			s.logWarn("failed to prune expired web sessions", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/health", s.handleHealth)
+	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/auth/logout", s.require(levelListener, s.handleLogout))
+	mux.HandleFunc("GET /api/auth/me", s.require(levelListener, s.handleMe))
+
+	mux.HandleFunc("GET /api/platforms", s.require(levelListener, s.handlePlatforms))
+	mux.HandleFunc("GET /api/search", s.require(levelListener, s.handleSearch))
+	mux.HandleFunc("GET /api/resolve", s.require(levelListener, s.handleResolve))
+	mux.HandleFunc("GET /api/tracks/{platform}/{id...}", s.require(levelListener, s.handleTrack))
+	mux.HandleFunc("GET /api/play/{platform}/{id...}", s.require(levelListener, s.handlePlay, allowQueryKey))
+
+	mux.HandleFunc("GET /api/admin/accounts", s.require(levelAdmin, s.handleAccounts))
+	mux.HandleFunc("POST /api/admin/accounts/{platform}/cookie", s.require(levelAdmin, s.handleAccountCookie))
+	mux.HandleFunc("POST /api/admin/accounts/{platform}/check", s.require(levelAdmin, s.handleAccountCheck))
+	mux.HandleFunc("GET /api/admin/settings", s.require(levelAdmin, s.handleSettingsGet))
+	mux.HandleFunc("PATCH /api/admin/settings", s.require(levelAdmin, s.handleSettingsPatch))
+	mux.HandleFunc("GET /api/admin/audit", s.require(levelAdmin, s.handleAudit))
+
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
+	})
+	if s.opts.Static != nil {
+		mux.Handle("/", s.opts.Static)
+	}
+	return securityHeaders(mux)
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "same-origin")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"version":  s.opts.Version,
+		"telegram": s.opts.TelegramEnabled,
+	})
+}
+
+func (s *Server) logInfo(msg string, args ...any) {
+	if s.opts.Logger != nil {
+		s.opts.Logger.Info(msg, args...)
+	}
+}
+
+func (s *Server) logWarn(msg string, args ...any) {
+	if s.opts.Logger != nil {
+		s.opts.Logger.Warn(msg, args...)
+	}
+}
+
+func (s *Server) logError(msg string, args ...any) {
+	if s.opts.Logger != nil {
+		s.opts.Logger.Error(msg, args...)
+	}
+}
+
+// cfgString reads a config value, tolerating a nil Config in tests.
+func (s *Server) cfgString(key string) string {
+	if s.opts.Config == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.opts.Config.GetString(key))
+}

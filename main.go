@@ -67,7 +67,13 @@ func main() {
 	spotifyPass := flag.String("spotify-pass", "", "测试 device-free 的 OGG 路径：账号密码")
 	spotifyOgg := flag.Bool("spotify-ogg", false, "测试 device-free 的 OGG 路径（sp_dc → AP token，无 Widevine 设备，配合 -spotify-cookie）")
 	spotifyTrack := flag.String("spotify-track", "", "测试用的曲目 ID（默认 Mr. Brightside）")
+	hashPassword := flag.Bool("hash-password", false, "从标准输入读取密码，输出用于 AdminPasswordHash 的 bcrypt 哈希后退出")
 	flag.Parse()
+
+	if *hashPassword {
+		hashPasswordMain()
+		return
+	}
 
 	if created, err := ensureConfig(*configPath); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to write config file: %v\n", err)
