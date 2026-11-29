@@ -683,9 +683,21 @@ func (c *Config) GetIntSlice(key string) []int {
 
 // GetPluginConfig retrieves plugin-specific configuration by plugin name.
 // Returns the configuration map and true if found, or nil and false if not found.
+// It returns a copy taken under the config lock: PersistPluginConfig updates
+// the live map at runtime (Web cookie import), so handing out the map itself
+// would race with concurrent readers such as background status probes.
 func (c *Config) GetPluginConfig(name string) (PluginConfig, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	cfg, ok := c.plugins[name]
-	return cfg, ok
+	if !ok || cfg == nil {
+		return cfg, ok
+	}
+	out := make(PluginConfig, len(cfg))
+	for k, v := range cfg {
+		out[k] = v
+	}
+	return out, true
 }
 
 // PluginNames returns the configured plugin names.
@@ -704,11 +716,13 @@ func (c *Config) PluginNames() []string {
 // GetPluginString returns a string value from plugin configuration.
 // Returns empty string if plugin or key not found.
 func (c *Config) GetPluginString(plugin, key string) string {
+	c.mu.Lock()
 	cfg, ok := c.plugins[plugin]
-	if !ok {
-		return ""
+	var val interface{}
+	if ok {
+		val, ok = cfg[key]
 	}
-	val, ok := cfg[key]
+	c.mu.Unlock()
 	if !ok {
 		return ""
 	}
@@ -721,11 +735,13 @@ func (c *Config) GetPluginString(plugin, key string) string {
 // GetPluginInt returns an int value from plugin configuration.
 // Returns 0 if plugin or key not found, or value cannot be converted to int.
 func (c *Config) GetPluginInt(plugin, key string) int {
+	c.mu.Lock()
 	cfg, ok := c.plugins[plugin]
-	if !ok {
-		return 0
+	var val interface{}
+	if ok {
+		val, ok = cfg[key]
 	}
-	val, ok := cfg[key]
+	c.mu.Unlock()
 	if !ok {
 		return 0
 	}
@@ -745,11 +761,13 @@ func (c *Config) GetPluginInt(plugin, key string) int {
 // GetPluginBool returns a bool value from plugin configuration.
 // Returns false if plugin or key not found, or value cannot be converted to bool.
 func (c *Config) GetPluginBool(plugin, key string) bool {
+	c.mu.Lock()
 	cfg, ok := c.plugins[plugin]
-	if !ok {
-		return false
+	var val interface{}
+	if ok {
+		val, ok = cfg[key]
 	}
-	val, ok := cfg[key]
+	c.mu.Unlock()
 	if !ok {
 		return false
 	}
