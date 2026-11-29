@@ -83,7 +83,18 @@ func (r *Repository) DeleteExpiredWebSessions(ctx context.Context, now time.Time
 
 // AppendWebAudit records one audit entry.
 func (r *Repository) AppendWebAudit(ctx context.Context, entry *WebAuditLogModel) error {
-	return r.dataDB.WithContext(ctx).Create(entry).Error
+	success := entry.Success
+	if err := r.dataDB.WithContext(ctx).Create(entry).Error; err != nil {
+		return err
+	}
+	// The column has default:true and GORM skips a false zero value on insert
+	// (even with Select), so failures were stored as successes. Write it
+	// explicitly.
+	if !success {
+		entry.Success = false
+		return r.dataDB.WithContext(ctx).Model(&WebAuditLogModel{}).Where("id = ?", entry.ID).Update("success", false).Error
+	}
+	return nil
 }
 
 // ListWebAudit returns up to limit entries with id < beforeID (0 = newest),
