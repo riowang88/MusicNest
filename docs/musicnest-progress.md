@@ -42,7 +42,20 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - `LibraryDir` 在 `CacheDir` 内（含符号链接）时拒绝启动。
   - Dockerfile `EXPOSE 8080`；compose 加 `8080` 端口、`./music:/music`、`user: ${PUID:-1000}:${PGID:-1000}`、可选 Navidrome（注释）。从 root 运行的旧版升级需先 `chown` 数据目录。
   - 验证：config / app 测试通过；合并后实跑二进制，无 token + `MUSICBOT_WEBLISTENADDR` 启动日志显示 Web/API-only，SIGTERM 正常退出。**未验证**：本机无 Docker，`docker build` 未跑，留给 CI 和 NAS 部署。
-  - 遗留给 Phase 3：README 的 Web API / 小爱文档。注意 `App.Start` 里 `downloadService` / `id3Service` 仍在 Telegram 分支之后构建，Phase 2 需要前移。
+  - 遗留给 Phase 3：README 的 Web API / 小爱文档。（`downloadService` / `id3Service` 构建前移已在 Phase 2 完成。）
+- [x] **Phase 2 音乐库服务**（合并 `8eaae56`）：新包 `bot/library`。
+  - 接口：`New(Options)`、`Start`（重启恢复 queued/running 任务）、`Enqueue`、`Download`（同步）、`Subscribe` 事件流、`Job/Jobs/Cancel/Close`、`AbsPath`（拒绝越出库目录）。`Event` 含 job_id、state（queued/running/completed/failed/canceled）、outcome（downloaded/upgraded/existing）、进度字节、相对路径。
+  - 落盘：`<AlbumArtist>/<Album>/NN Title.ext`，多碟 `D-NN`，`cover.jpg` + `.lrc`（优先带时间轴的行）；先写 `LibraryDir/.incoming` 再 rename。跨平台路径撞车加 ` (平台)` 后缀。
+  - 去重与升级、补全（时长 ±3s 且标题归一化相等；曲号 / 碟号只从同名专辑候选取）。管线新增 `Preparer.TagHook`，填 ISRC / TrackTotal / DiscTotal，Telegram 不设该字段，行为不变。
+  - DB：`library_tracks`（platform+track_id 唯一、rel_path 唯一）、`download_jobs`。`App.Library` 在 Web-only 模式也会构建。
+  - 验证：全量测试通过；无 token 真实下载酷我 24610258，落到 `陈奕迅/精彩音乐汇/十年(Live).mp3`，ffprobe 标签齐全，`.lrc` 有时间轴，`cover.jpg` 500×500。
+  - 已知缺口：多碟专辑平台不给碟总数时命名会不一致（`01 X` 和 `2-01 X`）；缺字段时补全最多多花约 20s；纯 Telegram 部署也会创建 `./music/.incoming`；带曲号的 `NN Title` 只有单测覆盖，真实下载未覆盖（酷我不给曲号）。
+- [x] **Phase 3a Web 核心**（合并 `ac1dd0a`）：新包 `bot/web`，接口契约见 [`docs/api.md`](api.md)。
+  - 已实现：health、auth（login / logout / me）、platforms、search、resolve、tracks、play（直链 302 / 代理带 Range / DRM 源返回 409 `drm_download_required` / `?proxy=1`）、admin accounts（cookie 只返回掩码，导入时清洗回显）/ settings（可读写的安全子集，环境变量锁定的 key 只读）/ audit。
+  - 权限：bcrypt admin 密码 → HttpOnly SameSite=Lax 会话（DB 只存 token 的 SHA-256）+ CSRF；`ListenerPassword` 给 listener 会话；`ListenerAPIKey` 只给 listener 权限；登录失败限速返回 429。`-hash-password` 从 stdin 生成 bcrypt。
+  - 合并时调整：先启动 library 再启动 web，便于 3b 的 handler 依赖 `App.Library`。
+  - 验证：httptest 覆盖 401 / 403 / CSRF / 429 / cookie 不泄露 / 302 / 206；合并后实跑：无 token 启动，未登录 401，admin 登录返回 csrf_token，酷我搜索正常，酷我播放代理 206、首字节 `ID3`，SIGTERM 正常退出。会话分支另测过：酷狗 302 直链，Apple Music 409。
+  - 已知缺口：网易匿名不可用（插件把占位 `YOUR_MUSIC_U_COOKIE` 当成真 cookie；清空后 song URL 接口解析报错）；千千 CDN 403；settings 热更新用 viper `Set`，有并发读竞争；不信任 `X-Forwarded-For`，反代后限速按反代 IP 共享；web 有自己的 `pipeline.Fetcher`，没和 Telegram / library 共用。
 
 ## 待办（按顺序）
 
