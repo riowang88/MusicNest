@@ -106,8 +106,17 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 | 前端 | ✅ 浏览器打开 `http://192.168.31.18:18088/` 显示登录页（玻璃风）。**登录后的操作留给用户自己做**：这是正式部署，不由 Claude 代填密码 |
 | 网易匿名 | ❌ NAS 出口（家宽）同样返回 `-462` 风控，搜索和播放都返回明确的 `platform_rate_limited` 错误，不再出现解析报错。需要配置 MUSIC_U，或等 IP 解封 |
 
+### Web 扫码登录（2026-11-29 补）
+- 原因：插件早就支持扫码（网易 / B站 / 酷狗，Telegram 一直在用），但 Web 的平台账号页只做了导入 cookie。「跳转官网登录再回来」做不到：cookie 属于平台域名，平台也不给第三方 OAuth 回调。
+- 接口：`POST /api/admin/accounts/{p}/qr` 开始（二维码在服务端渲染成 PNG data URL，浏览器不访问第三方）；`GET …/qr/{session_id}` 查状态（waiting / scanned / success / expired / canceled / failed）；`DELETE …/qr/{session_id}` 取消。accounts 列表新增 `supports_qr`。
+  - 仅 admin，需 CSRF，写审计。每个平台同时只保留一个会话，最长 5 分钟，服务关闭时全部取消。响应里不含 cookie / token。网易被风控（-462）时给出中文提示。
+- 前端：支持扫码的平台卡片上有「扫码登录」按钮，弹窗显示二维码和实时状态，成功后刷新卡片。
+- 顺带修复：审计日志里失败的操作以前被记成成功（GORM 跳过了 false 零值）。
+- 验证：httptest 用模拟的平台覆盖开始 → 已扫码 → 成功、过期、取消、listener 被拒（403）、缺 CSRF（403）、响应无凭据、goroutine 回收。实跑：三个平台都生成了真实二维码（会话分支里已解码，确认是平台登录链接），本地 B站 开始 / 查询 / 取消都正常。**真机扫码成功这条路径只有用户能验证。**
+- QQ 音乐插件本身没有扫码，仍只能导入 cookie。
+
 ### 仍未验证 / 待办
-- 网易：配置 MUSIC_U 后验证搜索、302 直链和下载（admin → 平台账号 → 导入 cookie）。
+- 网易：用扫码或导入 MUSIC_U 后，验证搜索、302 直链和下载。
 - 端到端第 5 项：带 `BOT_TOKEN` 启动，确认 Telegram 不回归。handler 测试全过，但没用真实 token 跑过。
 - 小爱 / xiaomusic / 快捷指令：`/api/quick` 接口已实现并有测试，没有接真实设备（xiaomusic 仓库已于 2026-06 归档）。
 - B站代理播放没有在 NAS 上实测。
