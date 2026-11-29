@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -37,7 +38,9 @@ type cookieSpec struct {
 	// ValueOnly: the plugin expects the bare value of Required[0][0] (Apple
 	// Music's media-user-token), not a cookie string.
 	ValueOnly bool
-	Guide     cookieGuide
+	// WrongDomainHint is shown when cookies from other sites were dropped.
+	WrongDomainHint string
+	Guide           cookieGuide
 }
 
 type cookieGuide struct {
@@ -77,12 +80,17 @@ var cookieSpecs = map[string]cookieSpec{
 		}},
 	},
 	"soda": {
-		Domains:  []string{"douyin.com", "qishui.com"},
+		// The plugin authenticates against www.douyin.com, so only douyin.com
+		// session cookies work. qishui.com and the 汽水音乐合作平台 (creator
+		// back office) sessions are rejected by douyin with 用户未登录.
+		Domains:  []string{"douyin.com"},
 		Required: [][]string{{"sessionid", "sessionid_ss", "sid_tt", "sid_guard"}},
 		Optional: []string{"uid_tt", "uid_tt_ss", "ttwid", "odin_tt", "msToken", "passport_csrf_token"},
+		WrongDomainHint: "汽水需要抖音（douyin.com）的登录 Cookie；汽水音乐合作平台 / qishui.com 的 Cookie 在抖音接口上无效。请在 music.douyin.com 或 www.douyin.com 扫码登录后再复制。",
 		Guide: cookieGuide{LoginURL: "https://music.douyin.com/", Needed: []string{"sessionid（或 sid_tt / sid_guard）"}, Steps: []string{
-			"电脑浏览器打开 music.douyin.com（汽水音乐网页版），用抖音扫码登录。",
-			"F12 → 网络(Network)，刷新，右键任一 music.douyin.com 请求 → 复制为 cURL，整段粘贴到这里。",
+			"电脑浏览器打开 music.douyin.com（汽水音乐网页版）或 www.douyin.com，用抖音 App 扫码登录。不要用「汽水音乐合作平台」/ 创作者后台，那里的 Cookie 无效。",
+			"F12 → 网络(Network)，刷新，右键任一 www.douyin.com 或 music.douyin.com 请求 → 复制为 cURL，整段粘贴到这里。",
+			"导入后点「检查」：显示昵称即成功；若提示「用户未登录」，说明 Cookie 不是抖音登录态。",
 		}},
 	},
 	"applemusic": {
@@ -257,7 +265,10 @@ type cookieAnalysis struct {
 	Missing    []string `json:"missing"`
 	Others     []string `json:"others"`
 	Ignored    int      `json:"ignored_other_domains"`
-	OK         bool     `json:"ok"`
+	// IgnoredDomains lists the other sites (host names, not values).
+	IgnoredDomains []string `json:"ignored_domains"`
+	Warnings       []string `json:"warnings"`
+	OK             bool     `json:"ok"`
 
 	normalized string // what goes to the plugin; never serialized
 }
@@ -267,7 +278,7 @@ type cookieAnalysis struct {
 func analyzeCookieInput(platformName, raw string) cookieAnalysis {
 	spec, hasSpec := cookieSpecs[platformName]
 	cookies, format := parseCookieInput(raw)
-	a := cookieAnalysis{Format: format, Recognized: []string{}, Missing: []string{}, Others: []string{}}
+	a := cookieAnalysis{Format: format, Recognized: []string{}, Missing: []string{}, Others: []string{}, IgnoredDomains: []string{}, Warnings: []string{}}
 
 	if format == cookieFormatRaw {
 		// A bare value: only meaningful for ValueOnly platforms (or unknown
@@ -293,6 +304,9 @@ func analyzeCookieInput(platformName, raw string) cookieAnalysis {
 	for _, c := range cookies {
 		if hasSpec && !domainMatches(c.Domain, spec.Domains) {
 			a.Ignored++
+			if d := strings.TrimPrefix(strings.ToLower(c.Domain), "."); d != "" && !slices.Contains(a.IgnoredDomains, d) && len(a.IgnoredDomains) < 10 {
+				a.IgnoredDomains = append(a.IgnoredDomains, d)
+			}
 			continue
 		}
 		if _, seen := values[c.Name]; seen {
@@ -331,6 +345,15 @@ func analyzeCookieInput(platformName, raw string) cookieAnalysis {
 		}
 	} else {
 		a.OK = len(order) > 0
+	}
+	if a.Ignored > 0 && len(a.Recognized) == 0 {
+		msg := "这些 Cookie 来自 " + strings.Join(a.IgnoredDomains, "、") + "，不是 " + strings.Join(spec.Domains, " / ") + " 的。"
+		if spec.WrongDomainHint != "" {
+			msg += spec.WrongDomainHint
+		}
+		a.Warnings = append(a.Warnings, msg)
+	} else if a.Ignored > 0 && spec.WrongDomainHint != "" && slices.ContainsFunc(a.IgnoredDomains, func(d string) bool { return strings.Contains(d, "qishui") }) {
+		a.Warnings = append(a.Warnings, "已忽略 qishui.com 的 Cookie。"+spec.WrongDomainHint)
 	}
 	for _, n := range order {
 		if !known[n] {

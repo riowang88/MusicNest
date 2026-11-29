@@ -215,3 +215,31 @@ func TestCookieParseEndpointAndSmartImport(t *testing.T) {
 		t.Fatalf("no cookie guide: %s", body)
 	}
 }
+
+func TestCookieParserSodaWrongDomain(t *testing.T) {
+	partner := []sampleCookie{{"sessionid", "PARTNERSESSIONVALUE", ".qishui.com"}, {"sid_tt", "PARTNERSIDVALUE", ".qishui.com"}, {"passport_csrf_token", "CSRFVALUE", ".qishui.com"}}
+	for label, text := range map[string]string{
+		"json":     renderJSON(partner),
+		"netscape": renderNetscape(partner),
+		"curl":     renderCurl("partner.qishui.com", partner),
+	} {
+		a := analyzeCookieInput("soda", text)
+		if a.OK || len(a.Missing) == 0 || len(a.Warnings) == 0 || !strings.Contains(a.Warnings[0], "合作平台") || !slices.Contains(a.IgnoredDomains, "qishui.com") && !slices.Contains(a.IgnoredDomains, "partner.qishui.com") {
+			t.Fatalf("%s: partner cookies not rejected with a hint: %+v", label, a)
+		}
+		if b, _ := json.Marshal(a); strings.Contains(string(b), "VALUE") {
+			t.Fatalf("%s: analysis leaks a value: %s", label, b)
+		}
+	}
+	// douyin.com cookies plus stray qishui.com ones: accepted, with a warning.
+	mixed := append([]sampleCookie{{"sessionid", "DOUYINSESSION", ".douyin.com"}}, partner...)
+	a := analyzeCookieInput("soda", renderJSON(mixed))
+	if !a.OK || len(a.Warnings) != 1 || strings.Contains(a.normalized, "PARTNER") || !strings.Contains(a.normalized, "sessionid=DOUYINSESSION") {
+		t.Fatalf("mixed: %+v %q", a, a.normalized)
+	}
+	// cURL copied from music.douyin.com is fine.
+	a = analyzeCookieInput("soda", renderCurl("music.douyin.com", []sampleCookie{{"sessionid", "DOUYINSESSION", ""}, {"ttwid", "TTWID", ""}}))
+	if !a.OK || len(a.Warnings) != 0 {
+		t.Fatalf("music.douyin.com curl: %+v", a)
+	}
+}

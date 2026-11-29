@@ -3,6 +3,7 @@ package soda
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,7 +15,8 @@ import (
 )
 
 type sodaSelfProfileResponse struct {
-	StatusCode int `json:"status_code"`
+	StatusCode int    `json:"status_code"`
+	StatusMsg  string `json:"status_msg"`
 	User       struct {
 		UID      string `json:"uid"`
 		Nickname string `json:"nickname"`
@@ -32,9 +34,21 @@ type sodaAccountInfoResponse struct {
 		UID      string `json:"uid"`
 		Nickname string `json:"screen_name"`
 		UniqueID string `json:"unique_id"`
+		// Error responses: {"data":{"description":"会话过期，请重新登录","error_code":1},"message":"error"}
+		Description string `json:"description"`
+		ErrorCode   int    `json:"error_code"`
 	} `json:"data"`
 	Message string `json:"message"`
 	Code    int    `json:"code"`
+}
+
+// sodaNotLoggedInError is douyin.com's own answer to the account probes:
+// the session cookies are not a douyin.com login. Cookies from the 汽水音乐
+// creator/partner back office or qishui.com do not authenticate here.
+type sodaNotLoggedInError struct{ Reason string }
+
+func (e *sodaNotLoggedInError) Error() string {
+	return "douyin.com 未识别登录态: " + e.Reason
 }
 
 func (s *SodaPlatform) SupportedLoginMethods() []string {
@@ -84,8 +98,16 @@ func (s *SodaPlatform) AccountStatus(ctx context.Context) (platform.AccountStatu
 		status.Summary = strings.Join(lines, "\n")
 		return status, nil
 	}
+	var notLoggedIn *sodaNotLoggedInError
+	douyinReason := ""
+	if errors.As(err, &notLoggedIn) && len(keys) > 0 {
+		douyinReason = "- 抖音返回: " + notLoggedIn.Reason + "（Cookie 需来自 music.douyin.com / www.douyin.com 登录，汽水音乐合作平台或 qishui.com 的 Cookie 无效）"
+	}
 	if s.client.CanAccessCoreContent(probeCtx) {
 		lines := []string{"- 状态: 公开内容接口可访问，登录态未确认", "- 账号资料接口未返回用户信息；公开试听不代表 Cookie 有效"}
+		if douyinReason != "" {
+			lines = append(lines, douyinReason)
+		}
 		if len(core) > 0 {
 			lines = append(lines, "- 关键字段: "+strings.Join(core, ", "))
 		}
@@ -101,6 +123,9 @@ func (s *SodaPlatform) AccountStatus(ctx context.Context) (platform.AccountStatu
 		lines = append(lines, "- 关键字段: "+strings.Join(core, ", "))
 	} else if len(keys) > 0 {
 		lines = []string{"- 状态: 仅配置辅助 Cookie，未检测到核心登录字段"}
+	}
+	if douyinReason != "" {
+		lines = append(lines, douyinReason)
 	}
 	if len(keys) > 0 {
 		lines = append(lines, "- Cookie 字段: "+strings.Join(keys, ", "))
@@ -194,12 +219,16 @@ func (c *Client) FetchSelfProfile(ctx context.Context) (*sodaSelfProfileResponse
 	body, err := c.getJSONWithHeaders(ctx, "https://www.douyin.com/aweme/v1/web/user/profile/self/", map[string]string{
 		"Referer": "https://music.douyin.com/",
 	})
+	reason := ""
 	if err == nil {
 		var resp sodaSelfProfileResponse
 		if json.Unmarshal(body, &resp) == nil {
 			uid := strings.TrimSpace(firstNonEmptyString(resp.User.UID, resp.Data.UID))
 			if uid != "" {
 				return &resp, nil
+			}
+			if resp.StatusCode != 0 && strings.TrimSpace(resp.StatusMsg) != "" {
+				reason = fmt.Sprintf("%s (status_code=%d)", strings.TrimSpace(resp.StatusMsg), resp.StatusCode)
 			}
 		}
 	}
@@ -215,6 +244,13 @@ func (c *Client) FetchSelfProfile(ctx context.Context) (*sodaSelfProfileResponse
 	}
 	uid := strings.TrimSpace(alt.Data.UID)
 	if uid == "" {
+		if d := strings.TrimSpace(alt.Data.Description); d != "" {
+			reason = strings.TrimSpace(strings.Join([]string{reason, d}, "；"))
+			reason = strings.TrimPrefix(reason, "；")
+		}
+		if reason != "" {
+			return nil, &sodaNotLoggedInError{Reason: reason}
+		}
 		return nil, fmt.Errorf("soda account status unavailable")
 	}
 	result := &sodaSelfProfileResponse{}

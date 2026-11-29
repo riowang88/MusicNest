@@ -270,6 +270,9 @@ func (s *Server) handleAccountCookie(w http.ResponseWriter, r *http.Request) {
 		if len(an.Missing) > 0 {
 			msg = "缺少 " + strings.Join(an.Missing, "、")
 		}
+		if len(an.Warnings) > 0 {
+			msg += "。" + strings.Join(an.Warnings, " ")
+		}
 		s.audit(r, roleAdmin, "account.cookie_import", name, map[string]any{"format": an.Format, "missing": an.Missing}, false)
 		writeErrorWith(w, http.StatusBadRequest, "bad_request", msg, map[string]any{"analysis": an})
 		return
