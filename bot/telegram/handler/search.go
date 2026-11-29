@@ -9,6 +9,7 @@ import (
 	"time"
 
 	botpkg "github.com/liuran001/MusicBot-Go/bot"
+	"github.com/liuran001/MusicBot-Go/bot/pipeline"
 	"github.com/liuran001/MusicBot-Go/bot/platform"
 	"github.com/liuran001/MusicBot-Go/bot/telegram"
 	"github.com/mymmrac/telego"
@@ -30,8 +31,8 @@ type SearchHandler struct {
 const (
 	searchCacheTTL        = 7 * 24 * time.Hour
 	searchCacheMaxEntries = 256
-	defaultSearchLimit    = 48
-	neteaseSearchLimit    = 48
+	defaultSearchLimit    = pipeline.DefaultSearchLimit
+	neteaseSearchLimit    = pipeline.NeteaseSearchLimit
 )
 
 type searchState struct {
