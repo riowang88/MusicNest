@@ -87,5 +87,5 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 ## 其他待处理
 
 - 本地目录仍叫 `~/Documents/MusicBot-Go`，可在当前会话结束后改名。
-- GitHub 仓库描述还写着 “Telegram Bot”，未改。
+- [x] GitHub 仓库描述已改为 MusicNest（2026-11-29）。原指向上游 Telegram bot 的 homepage 已清空。
 - 酷狗风控验证目前依赖 Cloudflare Worker 中转，本期不改。
