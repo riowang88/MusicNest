@@ -167,6 +167,18 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 - 可选：把 `/volume1/docker/musicnest/music` 只读挂进 Navidrome。
 - 已知小缺口见上文各阶段的「已知缺口」（多碟命名不一致、补全耗时、settings 热更新竞争、反代后限速按反代 IP 共享等）。
 
+## 发版记录
+
+### v1.0.0（2026-11-29）
+- tag `v1.0.0` 指向 main 上的 `35e0f7a`（NAS 上实测验收的版本），tag 触发的 CI 全绿（test、5 个平台 build、docker、release）。
+- Release：https://github.com/riowang88/MusicNest/releases/tag/v1.0.0 ，非草稿。CI 自动生成的正文因为没有上一个 tag 会列出全部上游提交，所以换成了整理过的发版说明，含校验和安装说明。
+- 资产（SHA-256 见 Release）：musicnest-{darwin-amd64,darwin-arm64,linux-amd64,linux-arm64}.tar.gz、musicnest-windows-amd64.zip，各约 31–35MB。用 darwin-arm64 包实跑，`/api/health` 显示 `version:v1.0.0`。
+- 镜像：`ghcr.io/riowang88/musicnest:v1.0.0`（**带 v**，`1.0.0` 不存在），linux/amd64 + linux/arm64；main 的 `latest` 同时存在。
+- 两个中转线路（gh.acmsz.top、gh.monlor.com）对 linux-amd64 / linux-arm64 包都返回 206。
+- 未签名：macOS 包未公证，Windows 包无 Authenticode，首次运行可能被系统拦截。
+- 文章：Obsidian `公众号文章/MusicNest/01-MusicNest 1.0.0：NAS 上的音乐库，搜到就能听，下载自带标签和歌词.md`、`MusicNest 1.0.0 发版说明.md`（5 张图在 `attachments/`）；博客 https://wtblog.wang/posts/musicnest-1-0-0/ （wtblog `5bfea58`，分类 MusicNest）。
+- 以后发版的流程：PR 合进 main → CI 绿 → 在 main 提交上打 `vX.Y.Z` tag → CI 出 Release 和镜像 → 用整理过的发版说明替换 Release 正文 → 核对资产、SHA、镜像标签 → Obsidian 存一份、wtblog 发一份。
+
 ## 原计划（Phase 1–5 已全部完成，保留作对照）
 
 ### Phase 1 — 抽出无 Telegram 的下载管线 `bot/pipeline/`
