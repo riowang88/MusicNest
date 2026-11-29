@@ -73,8 +73,12 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - 后端：`MUSICBOT_DEFAULTPLATFORM` / `MUSICBOT_SEARCHFALLBACKPLATFORM` 可覆盖，空值忽略；`play?resolve=1` 返回 `{mode: local|direct|proxy, url, proxy_url, …}`，不碰音频；429 响应体带 `retry_after_seconds`；`/api/library/artists`、`/api/library/albums` 聚合，tracks 的 limit 上限 500；下载 `error_code` 取值 unavailable / auth_required / drm / rate_limited / network / verify_failed / other / canceled；平台返回的 HTML 清洗后截断到 300 字。
   - 前端：浏览器对真实二进制跑通，依次是：搜索 → 下载（SSE 实时到「已入库」）→ 库中出现 → 本地播放（标识「本地」，拖动进度正常）→ 库内曲目和在线曲目的同步歌词都会滚动 → 建歌单、导入酷我专辑、整单下载 → 导出 m3u8（相对路径正确）→ admin 页面 → 375px 宽度。albums / artists / resolve 的字段名已核对，与后端一致。
   - compose 默认 `MUSICBOT_DEFAULTPLATFORM: kuwo`。
-- [ ] **体验打磨（进行中）**：SSE 只收到 100% 那一条进度；重启后失败任务的标题丢失；缺专辑时文件夹叫 `Unknown Album`；酷我专辑导入的条目没有封面；下载完成不发 `playlist.updated`。
-- [ ] **网易匿名修复（进行中）**：本机 IP 触发网易风控 `-462`，仍在取证。
+- [x] **体验打磨**（合并 `d719a34`）：SSE 下载进度节流推送；任务入队时标题 / 歌手写入数据库，重启后不丢；缺专辑 / 歌手时用 `未知专辑` / `未知歌手`；歌单导入补封面；下载完成发 `playlist.updated`；去掉 `retry_after` 别名。
+- [x] **网易匿名修复**（合并 `fd7e6a6`）：
+  - 根因：出口 IP 被网易风控（`-462`），接口本身没变。本机代理出口在新加坡，必触发；直连家宽一开始可用，连续请求约 18 次后也被封。
+  - 修复：占位或空的 `music_u` 视为未配置；非 200 的 `code` 转成带类型的错误：`-462` / `-460` → `ErrRateLimited`（Web 返回 429），`301` → `ErrAuthRequired`（409）；这两类错误不再重试。
+  - 匿名实测：搜索、详情、歌词可用；歌曲 URL 因 IP 一直被封**未验证**，留到 NAS 上测。
+- [x] **合并后本地最终验收**（`d719a34`）：无 token 启动 → 登录 → `POST /api/downloads`（酷我 158975210）→ SSE 收到 queued、4 条 running 进度、done、library.added → 落盘 `文武贝/探清水河 (钢琴曲)/卡农(钢琴曲).mp3` + `.lrc` + `cover.jpg`，ffprobe 读出 title / artist / album / album_artist / date → 库内播放 206 → 前端首页 200 → SIGTERM 正常退出。全量 `go test ./...` 通过。
 
 ## 待办（按顺序）
 
