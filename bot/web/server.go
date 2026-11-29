@@ -70,6 +70,9 @@ type Options struct {
 	// EnvLocked reports whether a setting is pinned by an environment
 	// variable. Nil uses config.IsEnvOverridden.
 	EnvLocked func(key string) bool
+	// BrowserDownloadDir overrides the temp area for "download to this
+	// device" jobs (default CacheDir/web-downloads). It is emptied on start.
+	BrowserDownloadDir string
 	// Static, when set, serves every non-/api path (the embedded frontend).
 	Static http.Handler
 	// Now overrides the clock in tests.
@@ -81,6 +84,7 @@ type Server struct {
 	opts    Options
 	fetcher atomic.Pointer[pipeline.Fetcher]
 	events  *eventHub
+	browser *browserDownloads
 	closing chan struct{}
 	closeMu sync.Once
 
@@ -128,8 +132,10 @@ func New(opts Options) *Server {
 	}
 	s.fetcher.Store(opts.Fetcher)
 	s.events = newEventHub(s)
+	s.browser = newBrowserDownloads(s)
 	if s.libraryEnabled() {
 		s.events.start()
+		s.browser.start()
 	}
 	s.handler = s.routes()
 	return s
@@ -154,6 +160,7 @@ func (s *Server) Close() {
 	s.closeMu.Do(func() {
 		close(s.closing)
 		s.qr.close()
+		s.browser.close()
 	})
 }
 
@@ -257,6 +264,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/downloads/{id}", s.require(levelListener, s.needLibrary(s.handleDownloadGet)))
 	mux.HandleFunc("DELETE /api/downloads/{id}", s.require(levelListener, s.needLibrary(s.handleDownloadDelete)))
 	mux.HandleFunc("POST /api/downloads/{id}/retry", s.require(levelListener, s.needLibrary(s.handleDownloadRetry)))
+	mux.HandleFunc("GET /api/downloads/{id}/file", s.require(levelListener, s.needLibrary(s.handleBrowserFile), allowQueryKey))
 	mux.HandleFunc("GET /api/events", s.require(levelListener, s.needLibrary(s.handleEvents)))
 
 	mux.HandleFunc("GET /api/library/tracks", s.require(levelListener, s.needLibrary(s.handleLibraryList)))
@@ -265,6 +273,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/library/tracks/{id}", s.require(levelListener, s.needLibrary(s.handleLibraryGet)))
 	mux.HandleFunc("GET /api/library/tracks/{id}/stream", s.require(levelListener, s.needLibrary(s.handleLibraryStream), allowQueryKey))
 	mux.HandleFunc("GET /api/library/tracks/{id}/cover", s.require(levelListener, s.needLibrary(s.handleLibraryCover), allowQueryKey))
+	mux.HandleFunc("GET /api/library/tracks/{id}/download", s.require(levelListener, s.needLibrary(s.handleLibraryDownload), allowQueryKey))
+	mux.HandleFunc("GET /api/library/zip", s.require(levelListener, s.needLibrary(s.handleLibraryZip), allowQueryKey))
 	mux.HandleFunc("GET /api/library/tracks/{id}/lyrics", s.require(levelListener, s.needLibrary(s.handleLibraryLyrics)))
 	mux.HandleFunc("DELETE /api/library/tracks/{id}", s.require(levelAdmin, s.needLibrary(s.handleLibraryDelete)))
 
@@ -280,6 +290,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/playlists/{id}/sync", s.require(levelListener, s.needLibrary(s.handlePlaylistSync)))
 	mux.HandleFunc("POST /api/playlists/{id}/download", s.require(levelListener, s.needLibrary(s.handlePlaylistDownload)))
 	mux.HandleFunc("GET /api/playlists/{id}/m3u8", s.require(levelListener, s.needLibrary(s.handlePlaylistM3U8)))
+	mux.HandleFunc("GET /api/playlists/{id}/zip", s.require(levelListener, s.needLibrary(s.handlePlaylistZip), allowQueryKey))
 	mux.HandleFunc("POST /api/playlists/{id}/export", s.require(levelListener, s.needLibrary(s.handlePlaylistExport)))
 
 	mux.HandleFunc("GET /api/admin/accounts", s.require(levelAdmin, s.handleAccounts))

@@ -108,7 +108,7 @@ type Result struct {
 
 // prepareFunc is pipeline.Preparer.Prepare with the per-call tag hook; tests
 // replace it to avoid network downloads.
-type prepareFunc func(ctx context.Context, plat platform.Platform, track *platform.Track, trackID string, info *platform.DownloadInfo, songInfo *botpkg.SongInfo, progress pipeline.ProgressFunc, tagHook func(*platform.Track, *id3.TagData)) (musicPath string, cleanup []string, err error)
+type prepareFunc func(ctx context.Context, cacheDir string, plat platform.Platform, track *platform.Track, trackID string, info *platform.DownloadInfo, songInfo *botpkg.SongInfo, progress pipeline.ProgressFunc, tagHook func(*platform.Track, *id3.TagData)) (musicPath string, cleanup []string, err error)
 
 // fetchFileFunc downloads url to dest (cover art).
 type fetchFileFunc func(ctx context.Context, url, dest string) error
@@ -202,8 +202,11 @@ func New(opts Options) (*Service, error) {
 
 	preparer := &pipeline.Preparer{Download: opts.Download, Tags: opts.Tags, Logger: opts.Logger, CacheDir: incoming}
 	tagProviders := opts.TagProviders
-	s.prepare = func(ctx context.Context, plat platform.Platform, track *platform.Track, trackID string, info *platform.DownloadInfo, songInfo *botpkg.SongInfo, progress pipeline.ProgressFunc, tagHook func(*platform.Track, *id3.TagData)) (string, []string, error) {
+	s.prepare = func(ctx context.Context, cacheDir string, plat platform.Platform, track *platform.Track, trackID string, info *platform.DownloadInfo, songInfo *botpkg.SongInfo, progress pipeline.ProgressFunc, tagHook func(*platform.Track, *id3.TagData)) (string, []string, error) {
 		p := *preparer
+		if cacheDir != "" {
+			p.CacheDir = cacheDir
+		}
 		if tagProviders != nil {
 			p.TagProviders = tagProviders()
 		}
@@ -308,7 +311,7 @@ func (s *Service) Download(ctx context.Context, req Request, progress pipeline.P
 		SongArtists: md.ArtistString(),
 		SongAlbum:   md.Album,
 	}
-	musicPath, cleanup, err := s.prepare(ctx, plat, track, req.TrackID, info, songInfo, progress, func(_ *platform.Track, data *id3.TagData) {
+	musicPath, cleanup, err := s.prepare(ctx, s.incoming, plat, track, req.TrackID, info, songInfo, progress, func(_ *platform.Track, data *id3.TagData) {
 		md.ApplyToTags(data)
 	})
 	defer func() {

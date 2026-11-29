@@ -34,6 +34,12 @@ type fakeLibrary struct {
 	audio []byte
 	// hold, when non-nil, blocks each job after "running" until closed.
 	hold chan struct{}
+	// exportHold blocks Export until closed; exportErr fails it; exportMeta
+	// overrides the exported title/artist.
+	exportHold  chan struct{}
+	exportErr   error
+	exportTitle string
+	exportCalls atomic.Int32
 
 	mu   sync.Mutex
 	subs []chan library.Event
@@ -237,6 +243,9 @@ func (h *harness) withLibrary() *fakeLibrary {
 	opts := h.srv.opts
 	opts.Library = lib
 	opts.Data = h.store
+	if opts.BrowserDownloadDir == "" {
+		opts.BrowserDownloadDir = filepath.Join(h.t.TempDir(), "web-downloads")
+	}
 	opts.Platforms.Register(&fakePlaylistPlatform{fakePlatform: &fakePlatform{name: "fakelist", info: func() *platform.DownloadInfo {
 		return &platform.DownloadInfo{URL: h.upstream.URL + "/direct.mp3", Format: "mp3"}
 	}}, total: 5})

@@ -22,7 +22,10 @@ type jobProgressDTO struct {
 }
 
 type downloadJobDTO struct {
-	ID             string         `json:"id"`
+	ID string `json:"id"`
+	// Target is "library" (NAS music library) or "browser" (prepared in a
+	// temp area for a one-time download to the client device).
+	Target         string         `json:"target"`
 	Platform       string         `json:"platform"`
 	TrackID        string         `json:"track_id"`
 	Quality        string         `json:"quality"`
@@ -37,6 +40,11 @@ type downloadJobDTO struct {
 	ErrorCode      *string        `json:"error_code"`
 	CreatedAt      *time.Time     `json:"created_at,omitempty"`
 	UpdatedAt      time.Time      `json:"updated_at"`
+	// Browser target only: set while the finished file waits to be fetched.
+	FileURL   *string    `json:"file_url,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	FileName  string     `json:"file_name,omitempty"`
+	Size      int64      `json:"size,omitempty"`
 }
 
 func formatJobID(id uint) string { return jobIDPrefix + strconv.FormatUint(uint64(id), 10) }
@@ -180,6 +188,7 @@ func (s *Server) jobDTO(ctx context.Context, job *db.DownloadJobModel) downloadJ
 	created := job.CreatedAt.UTC()
 	out := downloadJobDTO{
 		ID:        formatJobID(job.ID),
+		Target:    targetLibrary,
 		Platform:  job.Platform,
 		TrackID:   job.TrackID,
 		Quality:   job.Quality,
@@ -276,6 +285,7 @@ func (s *Server) handleDownloadCreate(w http.ResponseWriter, r *http.Request) {
 		TrackID  string `json:"track_id"`
 		Query    string `json:"query"`
 		Quality  string `json:"quality"`
+		Target   string `json:"target"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
@@ -284,6 +294,15 @@ func (s *Server) handleDownloadCreate(w http.ResponseWriter, r *http.Request) {
 	quality, err := s.parseQualityOr(body.Quality, s.defaultDownloadQuality())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid quality: "+body.Quality)
+		return
+	}
+	target := strings.ToLower(strings.TrimSpace(body.Target))
+	switch target {
+	case "", targetLibrary:
+		target = targetLibrary
+	case targetBrowser:
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", `target must be "library" or "browser"`)
 		return
 	}
 	var platName, trackID string
@@ -307,6 +326,10 @@ func (s *Server) handleDownloadCreate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "platform and track_id, or query, are required")
 		return
 	}
+	if target == targetBrowser {
+		s.handleBrowserDownloadCreate(w, r, platName, trackID, quality)
+		return
+	}
 	job, status, code, err := s.enqueue(r.Context(), platName, trackID, quality)
 	if err != nil {
 		writeError(w, status, code, err.Error())
@@ -317,6 +340,22 @@ func (s *Server) handleDownloadCreate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDownloadList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	switch strings.TrimSpace(q.Get("target")) {
+	case "", targetLibrary:
+	case targetBrowser:
+		// In-memory, few, newest first; status filter applies, no paging.
+		out := []downloadJobDTO{}
+		for _, dto := range s.browser.list() {
+			if statusWanted(q.Get("status"), dto.Status) {
+				out = append(out, dto)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"jobs": out, "next_before": nil})
+		return
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", `target must be "library" or "browser"`)
+		return
+	}
 	limit := 50
 	if raw := q.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -415,12 +454,28 @@ func (s *Server) jobFromPath(w http.ResponseWriter, r *http.Request) *db.Downloa
 }
 
 func (s *Server) handleDownloadGet(w http.ResponseWriter, r *http.Request) {
+	if id, ok := parseBrowserJobID(r.PathValue("id")); ok {
+		if dto, found := s.browser.get(id); found {
+			writeJSON(w, http.StatusOK, dto)
+		} else {
+			writeError(w, http.StatusNotFound, "not_found", "download job not found")
+		}
+		return
+	}
 	if job := s.jobFromPath(w, r); job != nil {
 		writeJSON(w, http.StatusOK, s.jobDTO(r.Context(), job))
 	}
 }
 
 func (s *Server) handleDownloadDelete(w http.ResponseWriter, r *http.Request) {
+	if id, ok := parseBrowserJobID(r.PathValue("id")); ok {
+		if s.browser.remove(id) {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			writeError(w, http.StatusNotFound, "not_found", "download job not found")
+		}
+		return
+	}
 	job := s.jobFromPath(w, r)
 	if job == nil {
 		return
@@ -441,6 +496,24 @@ func (s *Server) handleDownloadDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDownloadRetry(w http.ResponseWriter, r *http.Request) {
+	if id, ok := parseBrowserJobID(r.PathValue("id")); ok {
+		old, found := s.browser.get(id)
+		if !found {
+			writeError(w, http.StatusNotFound, "not_found", "download job not found")
+			return
+		}
+		if old.Status == "queued" || old.Status == "running" {
+			writeError(w, http.StatusConflict, "job_active", "job is still queued or running")
+			return
+		}
+		quality, err := platform.ParseQuality(old.Quality)
+		if err != nil {
+			quality = platform.QualityHigh
+		}
+		s.browser.remove(id)
+		s.handleBrowserDownloadCreate(w, r, old.Platform, old.TrackID, quality)
+		return
+	}
 	job := s.jobFromPath(w, r)
 	if job == nil {
 		return
