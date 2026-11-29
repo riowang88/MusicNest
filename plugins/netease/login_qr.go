@@ -130,7 +130,7 @@ func (n *NeteasePlatform) StartQRLogin(ctx context.Context) (*platform.QRLoginSe
 		defer neteaseQRStore.clear(session.CancelID)
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
-		lastState := "pending"
+		lastState := "pending|"
 		skipInitialPending := true
 		for {
 			result, err := n.client.CheckQRCode(pollCtx, unikey)
@@ -143,6 +143,20 @@ func (n *NeteasePlatform) StartQRLogin(ctx context.Context) (*platform.QRLoginSe
 				return
 			}
 			resp := result.Response
+			if n.client.logger != nil {
+				n.client.logger.Debug("netease qr poll", "session", session.CancelID, "code", resp.Code)
+			}
+			// The check endpoint shares the anti-abuse gate with every other
+			// API: -462/-460 means this egress IP is blocked and the login
+			// can never complete from here. Report it instead of treating it
+			// as "still waiting" (which used to hide it until the code expired).
+			if apiErr := neteaseQRGateError(resp); apiErr != nil {
+				if n.client.logger != nil {
+					n.client.logger.Warn("netease qr poll blocked", "session", session.CancelID, "code", apiErr.Code, "verify_type", apiErr.VerifyType)
+				}
+				onUpdate(platform.QRLoginUpdate{}, apiErr)
+				return
+			}
 			update := buildNeteaseQRUpdate(resp)
 			if resp.Code == 803 {
 				if status, importErr := n.importQRCookies(resp.Cookie, result.Cookies); importErr == nil {
@@ -153,16 +167,19 @@ func (n *NeteasePlatform) StartQRLogin(ctx context.Context) (*platform.QRLoginSe
 					return
 				}
 			}
-			if skipInitialPending && update.State == "pending" && !update.Final {
+			// Dedupe on state+message so an unrecognised code (reported as
+			// "pending" with the code in its message) still surfaces once.
+			key := update.State + "|" + update.Message
+			if skipInitialPending && resp.Code == 801 && !update.Final {
 				skipInitialPending = false
-				lastState = update.State
+				lastState = key
 				goto waitNextPoll
 			}
 			skipInitialPending = false
-			if update.State == lastState && !update.Final {
+			if key == lastState && !update.Final {
 				goto waitNextPoll
 			}
-			lastState = update.State
+			lastState = key
 			onUpdate(update, nil)
 			if update.Final {
 				return
@@ -197,6 +214,9 @@ func (c *Client) CreateQRCodeKey(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if resp.Code != 200 {
+		if apiErr := parseAPIError(string(body)); apiErr != nil {
+			return "", fmt.Errorf("netease qr key failed: %w", apiErr)
+		}
 		return "", fmt.Errorf("netease qr key failed: code=%d", resp.Code)
 	}
 	unikey := strings.TrimSpace(resp.Unikey)
@@ -241,6 +261,28 @@ func (n *NeteasePlatform) importQRCookies(raw string, responseCookies []*http.Co
 	return n.AccountStatus(context.Background())
 }
 
+// neteaseQRGateError returns an *APIError for check responses that mean the
+// request itself was refused (risk control, login required) rather than a QR
+// state. 800-803 are QR states and never errors.
+func neteaseQRGateError(resp *neteaseQRCheckResponse) *APIError {
+	if resp == nil {
+		return nil
+	}
+	switch resp.Code {
+	case neteaseCodeRiskControl, neteaseCodeCheat, neteaseCodeNeedLogin:
+		return &APIError{Code: resp.Code, Message: strings.TrimSpace(resp.Message)}
+	}
+	return nil
+}
+
+// cookieAttributeNames are Set-Cookie attributes, not cookies. The 803
+// response's "cookie" field concatenates whole Set-Cookie strings
+// ("MUSIC_U=..; Max-Age=..; Expires=..; Path=/;__csrf=.."), so they must not
+// be stored as cookie pairs.
+var cookieAttributeNames = map[string]struct{}{
+	"path": {}, "domain": {}, "expires": {}, "max-age": {}, "samesite": {}, "secure": {}, "httponly": {}, "priority": {}, "partitioned": {},
+}
+
 func applyRawCookieString(dst map[string]string, raw string) {
 	raw = strings.TrimSpace(strings.Trim(raw, "`\"'"))
 	if raw == "" {
@@ -255,6 +297,9 @@ func applyRawCookieString(dst map[string]string, raw string) {
 		name := strings.TrimSpace(kv[0])
 		value := strings.TrimSpace(kv[1])
 		if name == "" || value == "" {
+			continue
+		}
+		if _, attr := cookieAttributeNames[strings.ToLower(name)]; attr {
 			continue
 		}
 		dst[name] = value

@@ -338,6 +338,7 @@ func (s *Server) handleQRStart(w http.ResponseWriter, r *http.Request) {
 	}
 	s.qr.wg.Add(1)
 	go s.runQR(ctx, q)
+	s.logInfo("qr login started", "platform", name, "session", id[:8], "lifetime", lifetime.String())
 
 	s.audit(r, roleAdmin, "account.qr_start", name, map[string]any{"session": id[:8]}, true)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -346,7 +347,7 @@ func (s *Server) handleQRStart(w http.ResponseWriter, r *http.Request) {
 		"caption":    s.redact(name, strings.TrimSpace(plugin.Caption)),
 		"expires_at": q.expiresAt,
 		"state":      qrStateWaiting,
-		"message":    q.message,
+		"message":    qrDefaultMessages[qrStateWaiting],
 	})
 }
 
@@ -362,11 +363,13 @@ func (s *Server) runQR(ctx context.Context, q *qrSession) {
 			if err != nil {
 				switch {
 				case errors.Is(err, context.DeadlineExceeded) && ctx.Err() != nil:
-					q.set(qrStateExpired, "二维码已过期")
+					s.qrTransition(q, qrStateExpired, "二维码已过期", "")
 				case errors.Is(err, context.Canceled) || ctx.Err() != nil:
-					q.set(qrStateCanceled, qrDefaultMessages[qrStateCanceled])
+					s.qrTransition(q, qrStateCanceled, qrDefaultMessages[qrStateCanceled], "")
 				default:
-					q.set(qrStateFailed, s.qrErrorMessage(q.platform, err))
+					msg := s.qrErrorMessage(q.platform, err)
+					s.logWarn("qr login poll error", "platform", q.platform, "session", q.id[:8], "error", s.redact(q.platform, err.Error()))
+					s.qrTransition(q, qrStateFailed, msg, "")
 				}
 				return
 			}
@@ -375,7 +378,7 @@ func (s *Server) runQR(ctx context.Context, q *qrSession) {
 			if msg == "" {
 				msg = qrDefaultMessages[state]
 			}
-			q.set(state, s.redact(q.platform, msg))
+			s.qrTransition(q, state, s.redact(q.platform, msg), update.State)
 		})
 	} else {
 		<-ctx.Done()
@@ -399,7 +402,16 @@ func (s *Server) runQR(ctx context.Context, q *qrSession) {
 		cancel()
 	}
 	st, msg := q.snapshot()
+	s.logInfo("qr login finished", "platform", q.platform, "session", q.id[:8], "state", st)
 	s.auditAsync(q.ip, "account.qr_login", q.platform, map[string]any{"session": q.id[:8], "state": st, "message": msg}, st == qrStateSuccess)
+}
+
+// qrTransition records a state change and logs it (platform text is already
+// redacted; no cookies or tokens reach the log).
+func (s *Server) qrTransition(q *qrSession, state, message, pluginState string) {
+	if q.set(state, message) {
+		s.logInfo("qr login state", "platform", q.platform, "session", q.id[:8], "state", state, "plugin_state", pluginState, "message", message)
+	}
 }
 
 // auditAsync writes an audit entry from a background goroutine (no request).

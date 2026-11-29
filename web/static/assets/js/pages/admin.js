@@ -113,8 +113,10 @@ async function accounts(body) {
     function show(st, message) {
       state.textContent = STATE_TEXT[st] || st;
       state.className = 'qr-state' + (st === 'success' ? ' good' : st === 'failed' ? ' danger' : st === 'scanned' || st === 'confirmed' ? ' acc-text' : '');
-      // Platform detail only where it adds something (errors).
-      detail.textContent = st === 'failed' && message ? clip(message, 240) : '';
+      // Platform detail only where it adds something: errors, and odd
+      // upstream codes reported while still waiting (e.g. 需要行为验证码验证).
+      const odd = message && /状态码|验证|风控|失败|错误/.test(message);
+      detail.textContent = message && (st === 'failed' || ((st === 'waiting' || st === 'scanned') && odd)) ? clip(message, 240) : '';
       const stale = st === 'expired' || st === 'canceled' || st === 'failed';
       box.classList.toggle('stale', stale);
       box.disabled = !stale;

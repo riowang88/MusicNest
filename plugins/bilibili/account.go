@@ -204,7 +204,7 @@ func (b *BilibiliPlatform) StartQRLogin(ctx context.Context) (*platform.QRLoginS
 		defer bilibiliQRStore.clear(session.CancelID)
 		interval := time.NewTicker(2 * time.Second)
 		defer interval.Stop()
-		lastState := "pending"
+		lastState := "pending|"
 		skipInitialPending := true
 		for {
 			resp, err := b.client.pollQRLogin(pollCtx, key)
@@ -223,16 +223,19 @@ func (b *BilibiliPlatform) StartQRLogin(ctx context.Context) (*platform.QRLoginS
 					update.Caption = status.Summary
 				}
 			}
-			if skipInitialPending && update.State == "pending" && !update.Final {
+			// Dedupe on state+message: unrecognised poll codes map to
+			// "pending" with the code in the message and must still surface.
+			key := update.State + "|" + update.Message
+			if skipInitialPending && resp.Data.Code == 86101 && !update.Final {
 				skipInitialPending = false
-				lastState = update.State
+				lastState = key
 				goto waitNextPoll
 			}
 			skipInitialPending = false
-			if update.State == lastState && !update.Final {
+			if key == lastState && !update.Final {
 				goto waitNextPoll
 			}
-			lastState = update.State
+			lastState = key
 			onUpdate(update, nil)
 			if update.Final {
 				return
