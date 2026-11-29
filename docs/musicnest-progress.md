@@ -34,6 +34,15 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - 有意未改：Go module 路径、`musicbot-wrapper` 镜像名（compose 拉的是上游预构建镜像）、`docs/` 里的历史实测记录、上游脚本插件仓库链接。
   - 验证：`go build ./...` 通过；i18n / config / telegram handler 测试通过；酷狗验证页前端测试 5/5；PR 上 CI 全部通过（test、5 个平台 build、docker 构建）。
 - [x] PR 已开启 Auto-fix（CI 失败、冲突、评审意见会自动唤醒会话处理）。
+- [x] **Phase 1 下载管线**（合并 `e28250c`）：新包 `bot/pipeline`，不依赖 telego。`Preparer.Prepare(ctx, plat, track, trackID, info, songInfo, progress)` 负责下载 → 归一化 → 封面 → 标签 → 完整性校验；`Resolver.ResolveQuery` 解析查询；`Fetcher` 承载 track / downloadInfo 的 singleflight，Telegram handler 通过 `MusicHandler.SharedFetcher()` 共享同一实例。`lyricPayloadFrom` 移为 `lyric.PayloadFrom`。handler 只保留 `pipeline_bridge.go` 里的薄转发和 Telegram 进度消息。验证：全量 `go test ./...` 通过，新增 11 个 pipeline 测试。
+- [x] **id3 标签扩展**（合并 `eefb4b5`）：`TagData` 新增 `ISRC`、`TrackTotal`、`DiscTotal`；mp3 写 TSRC / TRCK `n/total`，flac/ogg/opus 写 ISRC / TRACKTOTAL / DISCTOTAL，m4a 写 iTunes ISRC 与 trkn/disk 总数。新增 `.ogg`（Vorbis）、`.opus` 支持，未加依赖（go-taglib 原生支持）；Ogg FLAC 等其他 Ogg 编码明确拒绝。验证：`go test ./bot/id3` 通过，五种格式 ffprobe 读回均有标签。尚未接入：管线还没填新字段（Phase 2 做）。
+- [x] **Phase 5 代码 / 配置 / 部署部分**（合并 `fe10032`，修正 `df045d6`）：
+  - 只有在 Telegram 不可用且未设 `WebListenAddr` 时才报错。示例占位值 `YOUR_BOT_TOKEN` 视同未配置；无 token 时 `app` 不初始化 Telegram，`Start` 直接返回。
+  - 新配置项（默认值）：`WebListenAddr`(空) `AdminPasswordHash`(空) `ListenerPassword`(空) `ListenerAPIKey`(空) `OnlinePlayQuality`(high) `WebDefaultQuality`(lossless) `LibraryDir`(./music) `LibraryWriteLRC`(true) `LibraryLRCTranslation`(false) `LibraryConcurrency`(2)。均可用 `MUSICBOT_<KEY大写>` 覆盖，且优先于 ini。
+  - `LibraryDir` 在 `CacheDir` 内（含符号链接）时拒绝启动。
+  - Dockerfile `EXPOSE 8080`；compose 加 `8080` 端口、`./music:/music`、`user: ${PUID:-1000}:${PGID:-1000}`、可选 Navidrome（注释）。从 root 运行的旧版升级需先 `chown` 数据目录。
+  - 验证：config / app 测试通过；合并后实跑二进制，无 token + `MUSICBOT_WEBLISTENADDR` 启动日志显示 Web/API-only，SIGTERM 正常退出。**未验证**：本机无 Docker，`docker build` 未跑，留给 CI 和 NAS 部署。
+  - 遗留给 Phase 3：README 的 Web API / 小爱文档。注意 `App.Start` 里 `downloadService` / `id3Service` 仍在 Telegram 分支之后构建，Phase 2 需要前移。
 
 ## 待办（按顺序）
 
