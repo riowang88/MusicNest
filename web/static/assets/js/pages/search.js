@@ -6,6 +6,7 @@ import { state, prefs, platformName } from '../store.js';
 import { navigate } from '../router.js';
 import * as P from '../player.js';
 import { onlineTrackRow, errorNotice } from './common.js';
+import { targetSettingChips } from '../download.js';
 
 const LINK_RE = /^(https?:\/\/|[a-z]+:\/\/)|(\.com|\.cn|\.net|\.tv)\//i;
 
@@ -132,7 +133,7 @@ export function searchPage(main, { query }) {
     h('section.hero',
       h('h1', '搜索，下载，播放。'),
       h('p', '多个平台一处搜索。在线直接听，下载即刮削好标签、封面与歌词。'),
-      form, platformChips, qualityChips),
+      form, platformChips, qualityChips, targetSettingChips()),
     results,
     h('div.tile', { style: { marginTop: '28px', padding: '26px', display: 'flex', gap: '20px', alignItems: 'center', flexWrap: 'wrap' } },
       h('div', { style: { flex: '1 1 320px', minWidth: 0 } },

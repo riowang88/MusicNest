@@ -6,6 +6,7 @@ import { on, isAdmin } from '../store.js';
 import { navigate } from '../router.js';
 import * as P from '../player.js';
 import { addToPlaylistDialog, markPlaying, pageError, errorNotice } from './common.js';
+import { saveLibraryTrack, saveUrl } from '../download.js';
 
 const PAGE = 100;
 const GROUP_LIMIT = 5000; // client-side grouping cap when the aggregate endpoints are missing
@@ -65,7 +66,8 @@ export function libraryPage(main, { query }) {
     loaded.forEach((t, i) => list.append(libraryRow(t, i)));
     clear(body,
       h('div.row', h('button.btn.acc', { type: 'button', onClick: () => P.playList(loaded.map(P.fromLibrary), 0) }, icon('play', 16), '播放全部'),
-        h('button.btn', { type: 'button', onClick: () => { const n = P.enqueue(loaded.map(P.fromLibrary)); toast(`已加入队列 ${n} 首`); } }, '加入队列')),
+        h('button.btn', { type: 'button', onClick: () => { const n = P.enqueue(loaded.map(P.fromLibrary)); toast(`已加入队列 ${n} 首`); } }, '加入队列'),
+        album || artist ? h('button.btn', { type: 'button', dataset: { act: 'zip' }, onClick: downloadZip }, icon('download', 16), album ? '整张专辑下载到本地（zip）' : '全部下载到本地（zip）') : null),
       list,
       offset < total ? h('button.btn', { type: 'button', style: { alignSelf: 'center' }, onClick: () => loadTracks(false).catch(showErr) }, `加载更多（${offset}/${total}）`) : null);
   }
@@ -81,11 +83,20 @@ export function libraryPage(main, { query }) {
       h('div.actions',
         iconButton('play', `播放 ${t.title}`, () => P.playList(loaded.map(P.fromLibrary), i)),
         iconButton('queue', `下一首播放 ${t.title}`, () => { P.playNext(item); toast(`下一首播放：${t.title}`); }),
+        iconButton('download', `下载到本地 ${t.title}`, () => saveLibraryTrack(t.id, t.title)),
         t.platform && t.track_id ? h('button.btn', { type: 'button', onClick: () => addToPlaylistDialog([{ platform: t.platform, track_id: t.track_id }], t.title) }, '加入歌单') : null,
         isAdmin() ? iconButton('trash', `从音乐库删除 ${t.title}`, () => removeTrack(t)) : null));
     row.title = t.path || '';
     markPlaying(row, item.key);
     return row;
+  }
+
+  function downloadZip() {
+    const qs = new URLSearchParams();
+    if (album) qs.set('album', album);
+    if (artist) qs.set('artist', artist);
+    saveUrl('/api/library/zip?' + qs.toString());
+    toast(`开始打包下载：${album || artist}（${total} 首）`);
   }
 
   async function removeTrack(t) {
