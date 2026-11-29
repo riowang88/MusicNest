@@ -466,3 +466,12 @@ h2.sub { margin: 0; font-size: 26px; font-weight: 700; }
 .qr-detail { font-size: 13px; line-height: 1.5; word-break: break-word; max-width: 100%; }
 .qr-detail:empty { display: none; }
 .qr-hint { margin: 0; font-size: 13px; line-height: 1.5; }
+
+/* Cookie import dialog: guide + smart-paste analysis (names only). */
+.cookie-guide { border: 1px solid var(--line); border-radius: var(--r-option); background: var(--surface); padding: 12px 14px; font-size: 14px; line-height: 1.55; display: flex; flex-direction: column; gap: 6px; }
+.cookie-guide ol { margin: 0; padding-left: 20px; }
+.cookie-guide a { color: var(--accent); font-weight: 700; text-decoration: none; align-self: flex-start; }
+.cookie-guide .tag, .cookie-result .tag { margin: 0 4px 2px 0; }
+.cookie-input { min-height: 120px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.cookie-result { display: flex; flex-direction: column; gap: 6px; font-size: 14px; min-height: 1.4em; word-break: break-word; }
+.cookie-result:empty { display: none; }

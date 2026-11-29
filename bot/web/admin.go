@@ -65,6 +65,7 @@ type accountDTO struct {
 	CanCheckCookie  bool              `json:"can_check_cookie"`
 	SupportedLogins []string          `json:"supported_logins"`
 	SupportsQR      bool              `json:"supports_qr"`
+	CookieGuide     *cookieGuide      `json:"cookie_guide"`
 }
 
 // credentialPairPattern matches "name=value" / "name: value" pairs whose name
@@ -168,6 +169,10 @@ func (s *Server) buildAccount(ctx context.Context, name string) accountDTO {
 	_, out.CanImportCookie = plat.(platform.CookieImporter)
 	_, out.CanCheckCookie = plat.(platform.CookieChecker)
 	_, out.SupportsQR = supportsQR(plat)
+	if spec, ok := cookieSpecs[name]; ok && out.CanImportCookie {
+		g := spec.Guide
+		out.CookieGuide = &g
+	}
 	if lp, ok := plat.(platform.LoginMethodProvider); ok {
 		out.SupportedLogins = append(out.SupportedLogins, lp.SupportedLoginMethods()...)
 	}
@@ -212,9 +217,23 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		for range names {
 			<-done
 		}
+		// QR-capable first, then cookie import, then status-only; name order
+		// within each group.
+		sort.SliceStable(results, func(i, j int) bool { return accountGroup(results[i]) < accountGroup(results[j]) })
 		accounts = results
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
+}
+
+func accountGroup(a accountDTO) int {
+	switch {
+	case a.SupportsQR:
+		return 0
+	case a.CanImportCookie:
+		return 1
+	default:
+		return 2
+	}
 }
 
 type cookieRequest struct {
@@ -242,24 +261,56 @@ func (s *Server) handleAccountCookie(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "cookie must be non-empty and under 64 KiB")
 		return
 	}
+	scrub := cookieValues(raw)
+	an := analyzeCookieInput(name, raw)
+	if !an.OK {
+		msg := "没有识别出需要的 Cookie"
+		if len(an.Missing) > 0 {
+			msg = "缺少 " + strings.Join(an.Missing, "、")
+		}
+		s.audit(r, roleAdmin, "account.cookie_import", name, map[string]any{"format": an.Format, "missing": an.Missing}, false)
+		writeErrorWith(w, http.StatusBadRequest, "bad_request", msg, map[string]any{"analysis": an})
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	res, err := importer.ImportCookie(ctx, raw)
+	res, err := importer.ImportCookie(ctx, an.normalized)
 	if err != nil {
-		s.audit(r, roleAdmin, "account.cookie_import", name, map[string]any{"error": s.redact(name, err.Error(), raw)}, false)
+		s.audit(r, roleAdmin, "account.cookie_import", name, map[string]any{"error": s.redact(name, err.Error(), scrub...), "format": an.Format}, false)
 		status, code := platformErrorStatus(err)
 		if code == "upstream_error" {
 			status, code = http.StatusBadRequest, "bad_request"
 		}
-		writeError(w, status, code, s.redact(name, err.Error(), raw))
+		writeError(w, status, code, s.redact(name, err.Error(), scrub...))
 		return
 	}
-	s.audit(r, roleAdmin, "account.cookie_import", name, map[string]any{"updated": res.Updated, "length": len(raw)}, true)
+	s.audit(r, roleAdmin, "account.cookie_import", name, map[string]any{"updated": res.Updated, "format": an.Format, "recognized": an.Recognized}, true)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"updated": res.Updated,
-		"message": s.redact(name, res.Message, raw),
-		"account": s.buildAccount(r.Context(), name),
+		"updated":  res.Updated,
+		"message":  s.redact(name, res.Message, scrub...),
+		"analysis": an,
+		"account":  s.buildAccount(r.Context(), name),
 	})
+}
+
+// handleAccountCookieParse previews what a pasted cookie blob contains for
+// the platform: recognised / missing cookie names only, never values.
+func (s *Server) handleAccountCookieParse(w http.ResponseWriter, r *http.Request) {
+	name, ok := s.resolvePlatformName(r.PathValue("platform"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "unknown platform")
+		return
+	}
+	if _, ok := s.opts.Platforms.Get(name).(platform.CookieImporter); !ok {
+		writeError(w, http.StatusConflict, "not_supported", name+" does not support cookie import")
+		return
+	}
+	var req cookieRequest
+	if err := decodeJSON(r, &req); err != nil || len(req.Cookie) > maxCookieBytes {
+		writeError(w, http.StatusBadRequest, "bad_request", "body must be {\"cookie\": \"...\"} under 64 KiB")
+		return
+	}
+	writeJSON(w, http.StatusOK, analyzeCookieInput(name, req.Cookie))
 }
 
 func (s *Server) handleAccountCheck(w http.ResponseWriter, r *http.Request) {

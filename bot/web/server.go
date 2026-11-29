@@ -284,6 +284,7 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/admin/accounts", s.require(levelAdmin, s.handleAccounts))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/cookie", s.require(levelAdmin, s.handleAccountCookie))
+	mux.HandleFunc("POST /api/admin/accounts/{platform}/cookie/parse", s.require(levelAdmin, s.handleAccountCookieParse))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/check", s.require(levelAdmin, s.handleAccountCheck))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/qr", s.require(levelAdmin, s.handleQRStart))
 	mux.HandleFunc("GET /api/admin/accounts/{platform}/qr/{session_id}", s.require(levelAdmin, s.handleQRStatus))

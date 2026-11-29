@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -66,7 +67,19 @@ func newNeteaseQRHarness(t *testing.T, checks ...string) *harness {
 func accountLoggedIn(t *testing.T, h *harness, s *session, name string) bool {
 	t.Helper()
 	body := expectStatus(t, h.do("GET", "/api/admin/accounts", nil, nil, s), http.StatusOK, "")
-	return strings.Contains(body, `"platform":"`+name+`"`) && strings.Contains(strings.SplitN(body, `"platform":"`+name+`"`, 2)[1], `"logged_in":true`)
+	var list struct {
+		Accounts []accountDTO `json:"accounts"`
+	}
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range list.Accounts {
+		if a.Platform == name {
+			return a.Status != nil && a.Status.LoggedIn
+		}
+	}
+	t.Fatalf("no %s account", name)
+	return false
 }
 
 func TestNeteaseQRRealClientReachesSuccess(t *testing.T) {
