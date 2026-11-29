@@ -88,6 +88,7 @@ type Server struct {
 	trackMeta   map[string]trackMeta
 	client      *http.Client
 	limiter     *loginLimiter
+	qr          *qrManager
 	handler     http.Handler
 
 	secretsMu   sync.Mutex
@@ -122,6 +123,7 @@ func New(opts Options) *Server {
 		client:    client,
 		limiter:   newLoginLimiter(5, 15*time.Minute, opts.Now),
 		closing:   make(chan struct{}),
+		qr:        newQRManager(),
 		trackMeta: make(map[string]trackMeta),
 	}
 	s.fetcher.Store(opts.Fetcher)
@@ -149,7 +151,10 @@ func (s *Server) Close() {
 	if s == nil {
 		return
 	}
-	s.closeMu.Do(func() { close(s.closing) })
+	s.closeMu.Do(func() {
+		close(s.closing)
+		s.qr.close()
+	})
 }
 
 // Handler returns the root handler (useful for httptest).
@@ -280,6 +285,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/admin/accounts", s.require(levelAdmin, s.handleAccounts))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/cookie", s.require(levelAdmin, s.handleAccountCookie))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/check", s.require(levelAdmin, s.handleAccountCheck))
+	mux.HandleFunc("POST /api/admin/accounts/{platform}/qr", s.require(levelAdmin, s.handleQRStart))
+	mux.HandleFunc("GET /api/admin/accounts/{platform}/qr/{session_id}", s.require(levelAdmin, s.handleQRStatus))
+	mux.HandleFunc("DELETE /api/admin/accounts/{platform}/qr/{session_id}", s.require(levelAdmin, s.handleQRCancel))
 	mux.HandleFunc("GET /api/admin/settings", s.require(levelAdmin, s.handleSettingsGet))
 	mux.HandleFunc("PATCH /api/admin/settings", s.require(levelAdmin, s.handleSettingsPatch))
 	mux.HandleFunc("GET /api/admin/audit", s.require(levelAdmin, s.handleAudit))

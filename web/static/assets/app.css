@@ -451,3 +451,18 @@ h2.sub { margin: 0; font-size: 26px; font-weight: 700; }
 .chips > span { flex: none; white-space: nowrap; }
 .card .v { white-space: pre-line; }
 .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* QR login modal (admin › 平台账号). The code always sits on white so phones
+   can read it in both skins. */
+.qr-wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+.qr-box { all: unset; box-sizing: border-box; width: min(280px, 100%); aspect-ratio: 1; padding: 12px; border-radius: 18px; background: #fff; display: grid; place-items: center; box-shadow: 0 0 0 1px var(--line); cursor: default; position: relative; }
+.qr-box:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.qr-box:not(:disabled) { cursor: pointer; }
+.qr-img { width: 100%; height: 100%; image-rendering: pixelated; display: block; }
+.qr-img:not([src]) { visibility: hidden; }
+.qr-box.stale .qr-img { opacity: .18; filter: blur(2px); }
+.qr-state { font-size: 18px; font-weight: 700; min-height: 1.4em; }
+.qr-state.acc-text { color: var(--accent); }
+.qr-detail { font-size: 13px; line-height: 1.5; word-break: break-word; max-width: 100%; }
+.qr-detail:empty { display: none; }
+.qr-hint { margin: 0; font-size: 13px; line-height: 1.5; }
