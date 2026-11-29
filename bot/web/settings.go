@@ -22,6 +22,7 @@ var qualityOptions = []string{"standard", "high", "lossless", "hires"}
 // editableSettings is the safe subset the Web UI may change. Secrets, listen
 // addresses and paths are deliberately absent.
 var editableSettings = []settingSpec{
+	{Key: "WebAuthMode", Type: "enum", Options: []string{authModeAll, authModeAdmin}},
 	{Key: "DefaultPlatform", Type: "platform"},
 	{Key: "SearchFallbackPlatform", Type: "platform"},
 	{Key: "OnlinePlayQuality", Type: "enum", Options: qualityOptions},

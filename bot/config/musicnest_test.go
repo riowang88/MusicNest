@@ -70,6 +70,7 @@ func TestMusicNestDefaults(t *testing.T) {
 		"ListenerAPIKey":    "",
 		"OnlinePlayQuality": "high",
 		"WebDefaultQuality": "lossless",
+		"WebAuthMode":       "all",
 		"LibraryDir":        "./music",
 	}
 	for k, want := range strs {
@@ -208,6 +209,7 @@ func TestQualityAndConcurrencyValidation(t *testing.T) {
 		"OnlinePlayQuality = ultra\n": "onlineplayquality must be one of",
 		"WebDefaultQuality = atmos\n": "webdefaultquality must be one of",
 		"LibraryConcurrency = 0\n":    "libraryconcurrency must be greater than 0",
+		"WebAuthMode = open\n":        "webauthmode must be",
 	}
 	for content, want := range cases {
 		_, err := Load(writeTempINI(t, "BOT_TOKEN = 123:abc\n"+content))

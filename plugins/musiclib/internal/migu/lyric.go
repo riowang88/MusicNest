@@ -36,7 +36,7 @@ func (m *Migu) GetLyrics(s *model.Song) (string, error) {
 	params.Set("resourceId", contentID)
 	params.Set("resourceType", "2")
 
-	apiURL := "http://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?" + params.Encode()
+	apiURL := "https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?" + params.Encode()
 
 	body, err := utils.Get(m.ctx, m.client, apiURL,
 		utils.WithHeader("User-Agent", UserAgent),

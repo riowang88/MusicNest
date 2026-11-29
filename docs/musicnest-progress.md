@@ -152,7 +152,23 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - youtubemusic、spotify（含 Widevine 链路）改完立即生效，其他平台标「重启后生效」。代理密码只存不回传，审计里只记路由。
 - **测试连接**：用该平台实际生效的路由请求平台首页和 `ipinfo.io/json`，显示状态码、延迟、实际连接的地址、出口国家 / 网络（IP 掩码）；失败时指出卡在 DNS / TCP / TLS / 等待响应哪一步。
 - **YouTube 检查**：每次 HTTP 调用按阶段计时并写日志，状态探测上限 5s，失败原因显示在卡片上。
+- **已上线 NAS**（PR [riowang88/MusicNest#6](https://github.com/riowang88/MusicNest/pull/6)，`35e0f7a`）。容器内「测试连接」实测（直连）：
+  - youtubemusic：remote `[2001::1]:443`，卡在 TCP 连接，8s 超时，**DNS 污染坐实**；spotify：remote `[2001::a27d:2006]` / `108.160.170.44`，同样连不上。
+  - netease 200 / 43ms，kuwo 200 / 473ms，applemusic 200 / 2.8s，joox 200 / 733ms，jamendo 200 / 832ms；直连出口都是 CN 中国移动。**netease 走的是国内出口**，所以 -462 不是被分到海外，而是网易对这个家宽 IP 或匿名请求做了风控（之前「被分到 SG」的推测不成立）。
+  - 已把 youtubemusic、spotify 的 API 和下载路由都设为 `http://172.17.0.1:7777`（容器访问 NAS 上的 flclash），即时生效。测试结果：youtubemusic 200 / 476ms、spotify 200 / 534ms，出口都是 SG。youtubemusic 状态检查从 6000ms 超时降到 917ms，显示「InnerTube 搜索可访问（访客模式）」；spotify 能连通，但还没导入 `sp_dc`。
 - 验证：全量测试通过，config / web / download 跑了 `-race`；会话从同一局域网的 Mac 复现了 DNS 污染，并验证走 flclash 后检查从超时（5000ms）降到 684ms。
+
+### 搜索页改版 + 访问密码范围 + 咪咕超时（2026-11-29，未部署）
+- **搜索按平台分页签**：每个平台单独请求 `/api/search?platform=x`，先返回的先显示，慢平台（最多 8s 预算）不再拖住整页。页签上标条数，出错的标「超时 / 未登录 / 限流 / 出错」，0 条的变淡。用户没点过页签时，如果第一个页签没结果，会自动切到第一个有结果的平台。
+- **结果缓存**：上一次搜索（含勾选和滚动位置）存在内存里，切到别的页面再回来不重新搜；刷新页面后失效。离开时还没返回的平台，回来后会补搜。
+- **搜索历史**：localStorage 存最近 20 条（显示 10 条），可清除，只在本浏览器。
+- **多选和批量操作**：每行有复选框，吸顶工具栏有全选、已选 N 首、播放所选、加入歌单、下载所选。批量下载只问一次下载位置，前端 4 路并发提交 `POST /api/downloads`（没加新接口），结束后汇总「已加入 / 已在库 / 失败」。手机宽度下工具栏不吸顶（顶栏会折成两行）。
+- **出错面板**：未登录给「去平台账号」（admin）或说明（listener）；超时说明可能是网络不通、提示设 API 代理；都有「重试」和「不再搜索这个平台」。平台、音质、下载位置收进「搜索选项」折叠区。
+- **访问密码范围 `WebAuthMode`**（默认 `all`，行为不变）：设为 `admin` 时搜索、播放、下载、歌单免登录，只有管理需要管理员密码。可在配置、环境变量 `MUSICBOT_WEBAUTHMODE` 或管理 › 设置里改，立即生效。匿名请求改状态要带 `X-CSRF-Token: anonymous` 且同源；过期 Cookie 降级为匿名；无效 API Key 仍是 401。顶栏显示「登录」，退出登录后回到免登录的搜索页。**风险**：能访问端口的人都能下载、占磁盘，只在局域网用。
+- **咪咕超时根因**：家里网络直连咪咕服务器（218.205.x）的 TCP 不通（80 / 443 都超时，网易正常），所以容器直连时搜索报 `migu: search: context deadline exceeded`。本机复现：直连 20s 超时，走代理 0.8s 返回 5 条。music-lib 用的是同一个接口，换实现没用。代码里把咪咕的 http 接口改成 https（curl 走代理时 http 不稳定，https 在所有测过的路径上都通），**真正的修复是在 NAS 上给咪咕设 API 代理**（平台账号 › 咪咕 › 网络 → `http://172.17.0.1:7777`；咪咕不在热更新名单里，改完要重启容器）。NAS 上还没做、没验证。
+- **Spotify「需要登录」**是没导入 `sp_dc` 时的正常结果，现在显示在自己的页签里，不再混在结果中。
+- 验证：全量 `go test ./...` 通过，web / config 跑了 `-race`；新增 `bot/web/authmode_test.go`（5 个用例）和配置校验用例。本机实跑（WebAuthMode=admin，直连）：免登录搜索，14 个平台页签逐个返回，咪咕显示超时面板；勾选「十年」批量下载到音乐库，落到 `陈奕迅/黑白灰/04 十年.flac` + `.lrc` + `cover.jpg`；切到音乐库再回来，`/api/search` 请求数 0、30 行、勾选和滚动位置都在；匿名访问 /admin 跳登录页，登录后进管理，退出后回到搜索页；375px 宽度黑肤无横向溢出。
+- 本地顺带发现：Service Worker 在 localhost 上会继续提供旧的页面外壳，重新构建后要注销 SW 才能看到新前端（局域网 http 不注册 SW，NAS 不受影响）。
 
 ### 仍未验证 / 待办
 - 网易：NAS 出口被风控时，用智能粘贴导入 MUSIC_U，然后验证搜索、302 直链和下载。
@@ -162,6 +178,19 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 - 局域网 http 下浏览器不开放 Service Worker，要 PWA 安装需配 https 反代。
 - 可选：把 `/volume1/docker/musicnest/music` 只读挂进 Navidrome。
 - 已知小缺口见上文各阶段的「已知缺口」（多碟命名不一致、补全耗时、settings 热更新竞争、反代后限速按反代 IP 共享等）。
+
+## 发版记录
+
+### v1.0.0（2026-11-29）
+- tag `v1.0.0` 指向 main 上的 `35e0f7a`（NAS 上实测验收的版本），tag 触发的 CI 全绿（test、5 个平台 build、docker、release）。
+- Release：https://github.com/riowang88/MusicNest/releases/tag/v1.0.0 ，非草稿。CI 自动生成的正文因为没有上一个 tag 会列出全部上游提交，所以换成了整理过的发版说明，含校验和安装说明。
+- 资产（SHA-256 见 Release）：musicnest-{darwin-amd64,darwin-arm64,linux-amd64,linux-arm64}.tar.gz、musicnest-windows-amd64.zip，各约 31–35MB。用 darwin-arm64 包实跑，`/api/health` 显示 `version:v1.0.0`。
+- 镜像：`ghcr.io/riowang88/musicnest:v1.0.0`（**带 v**，`1.0.0` 不存在），linux/amd64 + linux/arm64；main 的 `latest` 同时存在。
+- 两个中转线路（gh.acmsz.top、gh.monlor.com）对 linux-amd64 / linux-arm64 包都返回 206。
+- 未签名：macOS 包未公证，Windows 包无 Authenticode，首次运行可能被系统拦截。
+- 文章：Obsidian `公众号文章/MusicNest/01-MusicNest 1.0.0：NAS 上的音乐库，搜到就能听，下载自带标签和歌词.md`、`MusicNest 1.0.0 发版说明.md`（5 张图在 `attachments/`）；博客 https://wtblog.wang/posts/musicnest-1-0-0/ （wtblog `5bfea58`，分类 MusicNest）。
+- 封面（2026-11-29 补充的规则）：每个版本配一张 2.35:1 横版封面（2350×1000 PNG，匹配公众号封面比例），1.0.0 的是 `attachments/musicnest-100-cover.png`，已放进发版说明、文章和博客（frontmatter `image:`）。模板 `docs/cover/cover.html`，完整规则见仓库根目录 `CLAUDE.md`。
+- 以后发版的流程：PR 合进 main → CI 绿 → 在 main 提交上打 `vX.Y.Z` tag → CI 出 Release 和镜像 → 用整理过的发版说明替换 Release 正文 → 核对资产、SHA、镜像标签 → Obsidian 存一份、wtblog 发一份。
 
 ## 原计划（Phase 1–5 已全部完成，保留作对照）
 

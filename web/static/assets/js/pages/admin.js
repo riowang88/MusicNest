@@ -422,6 +422,7 @@ async function accounts(body) {
 // ---------- settings ----------
 
 const SETTING_LABEL = {
+  WebAuthMode: ['访问密码', 'all：打开页面就要登录；admin：搜索、播放、下载免登录，只有管理需要密码（只建议局域网使用）'],
   DefaultPlatform: ['默认平台', '链接和关键词解析时优先使用'],
   SearchFallbackPlatform: ['回退平台', '默认平台搜不到时再试'],
   OnlinePlayQuality: ['在线播放音质', '在线播放未下载的歌曲时请求的音质'],
@@ -429,6 +430,10 @@ const SETTING_LABEL = {
   LibraryWriteLRC: ['写入 .lrc 歌词', '下载时在音频旁写同名歌词文件'],
   LibraryLRCTranslation: ['歌词包含翻译', '.lrc 中附带翻译行'],
   LibraryConcurrency: ['同时下载数', '音乐库下载并发数'],
+};
+
+const OPTION_LABEL = {
+  WebAuthMode: { all: '进入页面就要密码（all）', admin: '只有管理需要密码（admin）' },
 };
 
 async function settings(body) {
@@ -485,7 +490,7 @@ function settingRow(key, value, meta, onChange) {
     control = btn;
   } else if (type === 'enum' && Array.isArray(meta.options)) {
     control = h('select.field', { id, disabled: locked, onChange: (e) => onChange(e.target.value) },
-      meta.options.map((o) => h('option', { value: o, selected: o === value }, QUALITY_LABEL[o] ? `${QUALITY_LABEL[o]}（${o}）` : o)));
+      meta.options.map((o) => h('option', { value: o, selected: o === value }, OPTION_LABEL[key]?.[o] || (QUALITY_LABEL[o] ? `${QUALITY_LABEL[o]}（${o}）` : o))));
   } else if (type === 'int') {
     control = h('input.field', { id, type: 'number', value: String(value ?? ''), min: meta.min, max: meta.max, step: 1, disabled: locked, style: { width: '120px' }, onInput: (e) => onChange(Number(e.target.value)) });
   } else {

@@ -2,7 +2,7 @@
 
 import { h, clear, icon, toast } from './ui.js';
 import { get, post, setCsrf, setUnauthorizedHandler, ApiError, errorText } from './api.js';
-import { state, emit, on, isAdmin } from './store.js';
+import { state, emit, on, isAdmin, isAnonymous } from './store.js';
 import { route, fallback, start, navigate, onRouteChange } from './router.js';
 import * as theme from './theme.js';
 import { startEvents, stopEvents } from './events.js';
@@ -56,6 +56,13 @@ export async function logout() {
   state.me = null;
   stopEvents();
   teardownShell();
+  // WebAuthMode=admin: logging out returns to the open (anonymous) pages.
+  if (await loadSession().catch(() => false) && isAnonymous()) {
+    await afterLogin();
+    navigate('/', { replace: true });
+    return;
+  }
+  state.me = null;
   navigate('/login', { replace: true });
 }
 
@@ -86,7 +93,9 @@ function buildShell() {
   if (shell) return;
   const nav = h('nav.nav', { 'aria-label': '主导航' });
   const themeBtn = h('button.ib.ghost', { type: 'button', onClick: () => { const m = theme.cycleMode(); toast('皮肤：' + theme.MODE_LABEL[m]); } });
-  const logoutBtn = h('button.ib.ghost', { type: 'button', 'aria-label': '退出登录', title: '退出登录', onClick: logout }, icon('logout'));
+  const logoutBtn = isAnonymous()
+    ? h('a.btn.sm', { href: '/login?next=' + encodeURIComponent('/admin/accounts'), title: '管理员登录' }, icon('lock', 14), '登录')
+    : h('button.ib.ghost', { type: 'button', 'aria-label': '退出登录', title: '退出登录', onClick: logout }, icon('logout'));
   const top = h('header.topbar.panel',
     h('a.brand', { href: '/' }, h('img', { src: ASSET + 'icon.svg', alt: '' }), 'MusicNest'),
     nav,
@@ -119,7 +128,7 @@ theme.onThemeChange(renderThemeBtn);
 
 function renderNav(path) {
   if (!shell) return;
-  clear(shell.nav, NAV.filter((n) => !n.admin || isAdmin()).map((n) => {
+  clear(shell.nav, NAV.filter((n) => !n.admin || isAdmin() || (isAnonymous() && state.me?.admin_login_available)).map((n) => {
     const cur = n.match(path);
     return h('a' + (cur ? '.cur' : ''), { href: n.href, 'aria-current': cur ? 'page' : null },
       n.admin ? icon('lock', 14) : null,
@@ -145,6 +154,10 @@ function page(render, { admin = false, narrow = false } = {}) {
     const main = shell.main;
     main.className = 'page' + (narrow ? ' narrow' : '');
     window.scrollTo(0, 0);
+    if (admin && !isAdmin() && isAnonymous()) {
+      navigate('/login?next=' + encodeURIComponent(ctx.path + location.search), { replace: true });
+      return;
+    }
     if (admin && !isAdmin()) {
       clear(main, h('div.tile.notice', h('h1.title', '没有权限'), h('p.lead', '该页面只对管理员开放。当前是 listener 会话。')));
       return;
@@ -160,15 +173,18 @@ function page(render, { admin = false, narrow = false } = {}) {
 }
 
 route('/login', async (ctx) => {
-  if (state.me || await loadSession().catch(() => false)) {
+  // An anonymous visitor (WebAuthMode=admin) comes here to log in as admin.
+  if ((state.me || await loadSession().catch(() => false)) && !isAnonymous()) {
     if (!shell) await afterLogin();
     navigate(safeNext(ctx.query.get('next')), { replace: true });
     return;
   }
+  const anonymous = isAnonymous();
   teardownShell();
-  loginPage(app, async (me) => {
+  loginPage(app, { anonymous }, async (me) => {
     state.me = me;
     setCsrf(me.csrf_token);
+    teardownShell();
     await afterLogin();
     navigate(safeNext(ctx.query.get('next')), { replace: true });
   });

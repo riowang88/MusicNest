@@ -155,3 +155,40 @@ export async function downloadOnline(platform, trackId, title, opts = {}) {
     return null;
   }
 }
+
+/**
+ * Download several online tracks with one target choice. items:
+ * [{ platform, id, title }]. Library jobs are queued on the server (its own
+ * concurrency limit applies); browser jobs each save a file when ready.
+ */
+export async function downloadMany(items, opts = {}) {
+  if (!items.length) return;
+  const quality = opts.quality || downloadQuality();
+  const target = opts.target || await chooseTarget(`${items.length} 首`, {
+    browserHint: items.length > 1 ? '逐个保存到这台设备；浏览器可能会询问是否允许多个下载' : undefined,
+  });
+  if (!target) return;
+  let queued = 0;
+  let existing = 0;
+  const failed = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const it = items[next++];
+      try {
+        const job = await post('/downloads', { platform: it.platform, track_id: String(it.id), quality, target });
+        if (target === 'browser') trackBrowserJob(job, it.title);
+        if (job?.status === 'skipped') existing++; else queued++;
+      } catch (err) {
+        failed.push(`${it.title}：${errorText(err)}`);
+      }
+    }
+  };
+  toast(`正在提交 ${items.length} 首…`);
+  await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker));
+  const parts = [];
+  if (queued) parts.push(target === 'browser' ? `${queued} 首正在准备本地下载` : `已加入下载 ${queued} 首（${QUALITY_LABEL[quality] || quality}）`);
+  if (existing) parts.push(`音乐库已有 ${existing} 首`);
+  if (failed.length) parts.push(`失败 ${failed.length} 首`);
+  toast(parts.join('，') + (failed.length ? `：${failed.slice(0, 3).join('；')}`.slice(0, 300) : ''), failed.length ? 'err' : '', failed.length ? 10000 : 0);
+}
