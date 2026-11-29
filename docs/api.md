@@ -131,12 +131,15 @@
 | 3b | GET | `/api/downloads/{id}` | listener |
 | 3b | DELETE | `/api/downloads/{id}` | listener |
 | 3b | POST | `/api/downloads/{id}/retry` | listener |
+| local | GET | `/api/downloads/{id}/file?token=` | listener + 一次性 token |
 | 3b | GET | `/api/events` (SSE) | listener |
 | 3b | GET | `/api/library/tracks` | listener |
 | 3b | GET | `/api/library/tracks/{id}` | listener |
 | 3b | GET | `/api/library/tracks/{id}/stream` | listener |
 | 3b | GET | `/api/library/tracks/{id}/cover` | listener |
 | 3b | GET | `/api/library/tracks/{id}/lyrics` | listener |
+| local | GET | `/api/library/tracks/{id}/download` | listener |
+| local | GET | `/api/library/zip?album=&artist=` | listener |
 | 3b | DELETE | `/api/library/tracks/{id}` | admin |
 | 3b | GET | `/api/library/artists` | listener |
 | 3b | GET | `/api/library/albums` | listener |
@@ -149,6 +152,7 @@
 | 3b | POST | `/api/playlists/{id}/sync` | listener |
 | 3b | POST | `/api/playlists/{id}/download` | listener |
 | 3b | GET | `/api/playlists/{id}/m3u8` | listener |
+| local | GET | `/api/playlists/{id}/zip` | listener |
 | 3b | POST | `/api/playlists/{id}/export` | listener |
 | 3a | GET | `/api/admin/accounts` | admin |
 | cache | GET | `/api/admin/accounts/{platform}` | admin |
@@ -337,6 +341,7 @@
 ```json
 {
   "id": "j_01H...",
+  "target": "library",
   "platform": "netease",
   "track_id": "1824020871",
   "quality": "lossless",
@@ -374,16 +379,17 @@
   （此前所有失败都是 `download_failed`；该值不再出现。）
 - `title` / `artist` 在建任务时就写入任务记录（来自搜索/歌单快照缓存，没有则同步查一次平台，最多 5 秒；仍拿不到时由下载线程开始前补查），因此排队、失败的任务重启后也有标题；完成后改用库内记录。`album` 来自缓存或库内记录，可能为空串；`path`（相对 `LibraryDir`）只在完成后出现。
 - `progress.total` 未知时为 0。
+- `target`：`library`（下载进 NAS 音乐库，本节其余说明都指它）或 `browser`（下载到本地设备，见 §8.1）。
 
 ### `POST /api/downloads` — listener + CSRF
 
 ```json
-{ "platform": "netease", "track_id": "1824020871", "quality": "lossless" }
+{ "platform": "netease", "track_id": "1824020871", "quality": "lossless", "target": "library" }
 ```
 
-或 `{ "query": "链接或关键词", "quality": "..." }`。`quality` 缺省用 `WebDefaultQuality`。响应 `202` + DownloadJob。未知平台 → `404`；平台不支持下载 → `409 not_supported`；解析失败 → `404`。
+或 `{ "query": "链接或关键词", "quality": "..." }`。`quality` 缺省用 `WebDefaultQuality`；`target` 缺省 `library`，`browser` 见 §8.1，其它值 → `400`。响应 `202` + DownloadJob。未知平台 → `404`；平台不支持下载 → `409 not_supported`；解析失败 → `404`。
 
-### `GET /api/downloads?status=&limit=&before=` — listener
+### `GET /api/downloads?status=&limit=&before=&target=` — listener
 
 ```json
 { "jobs": [ DownloadJob, ... ], "next_before": "j_..." }
@@ -400,6 +406,29 @@
 ### `POST /api/downloads/{id}/retry` — listener + CSRF → `202` + DownloadJob
 
 用原任务的平台、曲目、音质新建一个任务（新 id），原任务保留。任务仍在排队/运行 → `409 job_active`。
+
+### 8.1 下载到本地（`target: "browser"`）
+
+曲目走与入库完全相同的流水线（下载 → 容器规整 → 封面 → 标签 → 完整性校验，元数据补全也相同），但结果放在 `CacheDir/web-downloads/<id>/` 临时区，**不进 LibraryDir、不写音乐库记录**，然后由浏览器取走一次。
+
+- 任务只存在内存里（`id` 形如 `b_<数字>`），不进 `download_jobs` 表：临时文件在取走后、TTL 到期后、服务启动和关闭时都会被删除，重启后任务也无从恢复。它们复用 `/api/downloads` 路由和 SSE `job` 事件（`job.target = "browser"`），所以客户端一套模型。
+- `GET /api/downloads` 默认只列 `library` 任务（行为不变）；`?target=browser` 列本地任务（全部、按 id 倒序、无分页，`status` 过滤可用）。`GET`/`DELETE /api/downloads/b_N` 和 `.../retry` 同样可用：DELETE 取消运行中的任务或删除已结束任务及其文件；retry 新建一个本地任务。
+- 本地任务的 `status`：`queued` | `running` | `done`（文件已就绪，等待取走）| `served`（已完整下载一次，文件已删）| `expired`（TTL 到期未取，文件已删）| `failed` | `canceled`。`library_track_id`/`path` 恒为空。
+- `done` 时多出字段：
+
+  ```json
+  { "file_url": "/api/downloads/b_3/file?token=…", "expires_at": "…", "file_name": "陈奕迅 - 十年(Live).mp3", "size": 7980617 }
+  ```
+  `file_name` 为 `歌手 - 标题.扩展名`（文件名非法字符替换为空格）。`quality` 改为平台实际给出的音质。
+- 限额：同时下载 2 个；排队 + 运行 + 等待取走的任务合计最多 16 个（超出 → `429 too_many_downloads`）；等待取走的文件合计最多 4 GiB（超出时该任务 `failed`，message 含 `temp area full`）；文件 30 分钟内不取即删（`job.expired`），结束的任务记录 2 小时后从列表消失。
+- DRM 源的行为与入库下载相同（同一插件下载器 / 解密路径）。
+
+#### `GET /api/downloads/{id}/file?token=` — listener（可用 `?key=`）+ 一次性 token
+
+- 同时需要 listener 身份（会话 Cookie 会随 `<a download>`/页面跳转一起发送，所以前端直接用 `file_url` 即可）和任务的 `token`：无身份 → `401`；token 错/缺 → `403`；任务未完成 → `409 not_ready`；已用过或已过期 → `410 gone`；正被另一请求下载中 → `409 busy`；非 `b_` id → `404`。
+- 响应：`Content-Disposition: attachment; filename="<ASCII 回退>"; filename*=UTF-8''<RFC 5987 编码的原名>`，`Content-Type` 按格式，`Cache-Control: private, no-store`，支持 `Range`/`HEAD`。
+- **一次性**：一个完整的 `GET`（200 且发完全部字节）用掉链接并删除文件（`job.served`）；`HEAD`、`206` 部分请求和中途断开的传输不消耗，可在 TTL 内重试。
+- iOS Safari 对 `download` 属性支持有限：前端在 iOS 上直接 `location.href = file_url`，由系统下载面板接管。
 
 ---
 
@@ -426,7 +455,7 @@ data: {"type":"library.added","track":{...LibraryTrack...}}
 
 | event | data.type | 说明 |
 |---|---|---|
-| `job` | `job.queued` `job.started` `job.progress` `job.done` `job.failed` `job.canceled` | 下载任务状态变化，`data.job` 为 DownloadJob；`job.progress` 每任务每 250ms 或每多下载 2% 发一条（取先到者，首条和 100% 那条总会发；底层下载器单线程模式本身每 500ms 才回调一次，所以慢速单线程下载约 2 条/秒）；`job.done` 也用于 `skipped` |
+| `job` | `job.queued` `job.started` `job.progress` `job.done` `job.failed` `job.canceled`（本地任务另有 `job.served` `job.expired`） | 下载任务状态变化，按 `data.job.target` 区分入库 / 本地任务，`data.job` 为 DownloadJob；`job.progress` 每任务每 250ms 或每多下载 2% 发一条（取先到者，首条和 100% 那条总会发；底层下载器单线程模式本身每 500ms 才回调一次，所以慢速单线程下载约 2 条/秒）；`job.done` 也用于 `skipped` |
 | `library` | `library.added` `library.updated` `library.removed` | 音乐库变化，`data.track` 为 LibraryTrack；`updated` = 音质升级替换 |
 | `playlist` | `playlist.updated` | 歌单改名、增删条目、排序、同步后发；某曲目下载完成（新下载或升级）时，对包含它的每个歌单各发一条（`downloaded_count` 已更新）。`data.playlist` 为 Playlist |
 
@@ -504,6 +533,14 @@ data: {"type":"library.added","track":{...LibraryTrack...}}
 ### `GET /api/library/tracks/{id}/stream` — listener（可用 `?key=`）
 
 音频文件，支持 `Range`（`200` / `206` / `416`），`Content-Type` 按扩展名，带 `ETag`、`Last-Modified`。
+
+### `GET /api/library/tracks/{id}/download` — listener（可用 `?key=`）
+
+把库内文件作为附件下载到本地：`Content-Disposition: attachment; filename="<ASCII 回退>"; filename*=UTF-8''<歌手 - 标题.扩展名>`，其余同 `stream`（`Range`、`ETag`），可重复下载。路径越界 / 指向 `.incoming` 的记录 → `403`，文件不存在 → `404`（错误响应不带 `Content-Disposition`）。
+
+### `GET /api/library/zip?album=&artist=` — listener（可用 `?key=`）
+
+匹配的库内曲目打成一个 zip 流式下载（不落临时文件）：`album`/`artist` 语义同 `/api/library/tracks`，至少给一个（否则 `400`）；无匹配 → `404`；超过 2000 首 → `413 too_large`。条目为 `<歌手 - 专辑>/<库内文件名>`，附带同名 `.lrc` 和专辑 `cover.jpg`；只给 `artist` 时每张专辑一个子目录。zip 用 store（音频不再压缩），每个文件先读一遍算 CRC，本地头里就有真实大小和 CRC（不用 data descriptor，兼容性最好）；不发 `Content-Length`。
 
 ### `GET /api/library/tracks/{id}/cover` — listener（可用 `?key=`）
 
@@ -608,6 +645,10 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 #EXTINF:68,林俊杰 - 一开始(Demo)
 ../林俊杰/第二天堂/01 一开始(Demo).mp3
 ```
+
+### `GET /api/playlists/{id}/zip` — listener（可用 `?key=`）
+
+歌单中**已在音乐库**的条目按歌单顺序打包：`<歌单名>/NN 歌手 - 标题.ext` + 同名 `.lrc`，格式同 `/api/library/zip`。未下载的条目跳过，数量在响应头 `X-MusicNest-Missing`；一首都没下载 → `404`。（未入库条目要下到本地，需逐首用 `target: "browser"`。）
 
 ### `POST /api/playlists/{id}/export` — listener + CSRF
 

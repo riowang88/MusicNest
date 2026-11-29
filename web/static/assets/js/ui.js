@@ -126,14 +126,14 @@ export function cover(src, size = 56, cls = '') {
 
 // ---- toasts ----
 let toastHost;
-export function toast(msg, kind = '') {
+export function toast(msg, kind = '', ms = 0) {
   if (!toastHost) {
     toastHost = h('div.toasts', { role: 'status', 'aria-live': 'polite' });
     document.body.append(toastHost);
   }
   const t = h('div.toast.panel' + (kind ? '.' + kind : ''), msg);
   toastHost.append(t);
-  setTimeout(() => t.remove(), kind === 'err' ? 6000 : 3200);
+  setTimeout(() => t.remove(), ms || (kind === 'err' ? 6000 : 3200));
 }
 
 // ---- modal ----

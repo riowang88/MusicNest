@@ -3,7 +3,7 @@
 import { h, clear, icon, iconButton, fmtTime, cover, toast } from './ui.js';
 import { on } from './store.js';
 import * as P from './player.js';
-import { post, errorText } from './api.js';
+import { downloadOnline, saveLibraryTrack } from './download.js';
 
 let bar, refs, sheet = null, np = null, npRefs = null, seeking = false;
 
@@ -162,7 +162,7 @@ function openNowPlaying() {
   npRefs.left = h('span', '-0:00');
   npRefs.play = h('button.ib.big', { type: 'button', 'aria-label': '播放', onClick: () => P.toggle() });
   npRefs.shuffle = iconButton('shuffle', '随机', () => P.toggleShuffle());
-  npRefs.dl = iconButton('download', '下载到音乐库', downloadCurrent);
+  npRefs.dl = iconButton('download', '下载', downloadCurrent);
   npRefs.from = h('span.muted', { style: { fontSize: '13px' } });
 
   np = h('div.np', { role: 'dialog', 'aria-modal': 'true', 'aria-label': '正在播放' },
@@ -222,7 +222,7 @@ function renderNowPlaying(snap) {
   clear(npRefs.play, icon(snap.playing ? 'pause' : 'play', 30));
   npRefs.play.setAttribute('aria-label', snap.playing ? '暂停' : '播放');
   npRefs.shuffle.classList.toggle('on', snap.shuffle);
-  npRefs.dl.hidden = cur.kind === 'library';
+  npRefs.dl.setAttribute('aria-label', cur.kind === 'library' ? '下载到本地' : '下载');
   if (snap.kind === 'track' || snap.kind === 'lyrics' || snap.kind === 'state' && !npRefs.lyricsBuilt) buildLyrics(snap);
   highlightLyric(snap.lyricIndex);
   renderTime(snap.time, snap.duration);
@@ -258,11 +258,8 @@ function highlightLyric(i) {
 
 async function downloadCurrent() {
   const cur = P.snapshot().current;
-  if (!cur || cur.kind !== 'online') return;
-  try {
-    await post('/downloads', { platform: cur.platform, track_id: cur.trackId });
-    toast(`已加入下载：${cur.title}`);
-  } catch (err) {
-    toast(`下载失败：${errorText(err)}`, 'err');
-  }
+  if (!cur) return;
+  if (cur.kind === 'library') { saveLibraryTrack(cur.libraryId, cur.title); return; }
+  if (cur.kind !== 'online') return;
+  await downloadOnline(cur.platform, cur.trackId, cur.title);
 }

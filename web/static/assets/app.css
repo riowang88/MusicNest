@@ -330,6 +330,10 @@ h2.sub { margin: 0; font-size: 26px; font-weight: 700; }
 .opt { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 54px; padding: 0 18px; border-radius: var(--r-option); border: 1px solid var(--line); background: var(--surface); cursor: pointer; text-align: left; color: inherit; font-size: 16px; }
 .opt:hover { background: var(--surface-strong); }
 .opt.cur { color: var(--accent); }
+.opt.opt-stack { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; padding: 10px 18px; }
+.opt.opt-stack .muted { font-size: 14px; }
+.dl-remember { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-top: 10px; cursor: pointer; }
+.dl-remember input { flex: none; width: 18px; height: 18px; margin: 0; }
 .modal .foot { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 
 .sheet {
