@@ -124,6 +124,7 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - 每个平台的导入框里有官网登录链接、所需 cookie 名和两三步操作说明。
   - **QQ 音乐扫码**（手机 QQ 扫码 → OAuth → QQ 音乐凭据），二维码可解码为 `txz.qq.com/p?k=…`。
   - 汽水 / 抖音扫码不可行：扫码接口返回 JS 反爬页面。
+- **已上线 NAS**：PR [riowang88/MusicNest#3](https://github.com/riowang88/MusicNest/pull/3) 合并（`62376e4`），`/api/health` 显示 `version:62376e4`。NAS 上排序正确；QQ 音乐扫码生成二维码、状态「等待扫码」。**根因已在 NAS 上坐实**：网易扫码状态检查返回 `-462`，日志有 `netease qr poll blocked code=-462`，页面状态是 `failed` 并附中文提示。所以 NAS 当前出口下网易只能用智能粘贴导入 cookie。
 - 验证：全量测试通过；用真实网易客户端加模拟服务器跑通 801 → 802 → 803 → web 状态 success → 卡片显示已登录；智能粘贴测试覆盖 5 平台 × 5 种格式；本地实跑确认排序和 cURL 识别，不泄露值。**真机扫码成功（QQ 音乐扫码后的步骤、B站 / 酷狗、换网络后的网易）待用户验证。**
 
 ### 仍未验证 / 待办
