@@ -1,7 +1,7 @@
 // Admin: platform accounts, settings, API key, audit log. Admin sessions only.
 
-import { h, clear, icon, toast, promptDialog, fmtDate, QUALITY_LABEL } from '../ui.js';
-import { get, post, patch, errorText, ApiError } from '../api.js';
+import { h, clear, icon, toast, modal, promptDialog, fmtDate, QUALITY_LABEL } from '../ui.js';
+import { get, post, patch, del, errorText, ApiError } from '../api.js';
 import { navigate } from '../router.js';
 import { errorNotice } from './common.js';
 
@@ -61,7 +61,8 @@ async function accounts(body) {
       msg,
       h('div.row',
         acc.can_check_cookie ? h('button.btn', { type: 'button', onClick: (e) => check(e.currentTarget, msg) }, '检查') : null,
-        acc.can_import_cookie ? h('button.btn.acc', { type: 'button', onClick: () => importCookie(card, acc) }, '导入 Cookie') : null),
+        acc.supports_qr ? h('button.btn.acc', { type: 'button', onClick: () => qrLogin(card, acc) }, '扫码登录') : null,
+        acc.can_import_cookie ? h('button.btn' + (acc.supports_qr ? '' : '.acc'), { type: 'button', onClick: () => importCookie(card, acc) }, '导入 Cookie') : null),
     );
   }
 
@@ -82,6 +83,116 @@ async function accounts(body) {
     } finally {
       btn.disabled = false;
     }
+  }
+
+  function qrLogin(card, acc) {
+    const base = `/admin/accounts/${encodeURIComponent(acc.platform)}/qr`;
+    const name = acc.display_name || acc.platform;
+    let session = null; // { id, final }
+    let closed = false;
+    let timer = 0;
+    let closeModal;
+    const img = h('img.qr-img', { alt: `${name} 登录二维码`, width: 256, height: 256 });
+    const box = h('button.qr-box', { type: 'button', 'aria-label': '刷新二维码', disabled: true, onClick: () => start() }, img);
+    const state = h('div.qr-state', { role: 'status', 'aria-live': 'polite' }, '正在生成二维码…');
+    const detail = h('div.muted.qr-detail');
+    const refresh = h('button.btn', { type: 'button', hidden: true, onClick: () => start() }, '刷新二维码');
+    const hint = h('p.muted.qr-hint', `用 ${name} App 扫一扫。二维码只在这台 NAS 生成，登录凭据由插件保存在本地。`);
+
+    const STATE_TEXT = {
+      waiting: '等待扫码',
+      scanned: '已扫码，请在手机上确认',
+      confirmed: '已确认，正在登录…',
+      success: '✓ 登录成功',
+      expired: '已过期，点击刷新',
+      canceled: '已取消，点击刷新',
+      failed: '登录失败',
+    };
+    const FINAL = new Set(['success', 'expired', 'canceled', 'failed']);
+
+    function show(st, message) {
+      state.textContent = STATE_TEXT[st] || st;
+      state.className = 'qr-state' + (st === 'success' ? ' good' : st === 'failed' ? ' danger' : st === 'scanned' || st === 'confirmed' ? ' acc-text' : '');
+      // Platform detail only where it adds something (errors).
+      detail.textContent = st === 'failed' && message ? clip(message, 240) : '';
+      const stale = st === 'expired' || st === 'canceled' || st === 'failed';
+      box.classList.toggle('stale', stale);
+      box.disabled = !stale;
+      refresh.hidden = !stale;
+    }
+
+    async function start() {
+      clearTimeout(timer);
+      if (session && !session.final) await cancelQuiet();
+      session = null;
+      box.disabled = true;
+      refresh.hidden = true;
+      box.classList.add('stale');
+      state.className = 'qr-state';
+      state.textContent = '正在生成二维码…';
+      detail.textContent = '';
+      try {
+        const r = await post(base);
+        if (closed) { await del(`${base}/${encodeURIComponent(r.session_id)}`).catch(() => {}); return; }
+        session = { id: r.session_id, final: false };
+        img.src = r.image;
+        box.classList.remove('stale');
+        show(r.state || 'waiting', r.message);
+        timer = setTimeout(poll, 1500);
+      } catch (err) {
+        if (closed) return;
+        img.removeAttribute('src');
+        show('failed', errorText(err));
+      }
+    }
+
+    async function poll() {
+      if (closed || !session) return;
+      const cur = session;
+      try {
+        const r = await get(`${base}/${encodeURIComponent(cur.id)}`);
+        if (closed || session !== cur) return;
+        show(r.state, r.message);
+        if (FINAL.has(r.state)) {
+          cur.final = true;
+          if (r.state === 'success') {
+            if (r.account) fill(card, r.account);
+            toast(`${name} 扫码登录成功`);
+            setTimeout(() => closeModal?.(), 1200);
+          }
+          return;
+        }
+      } catch (err) {
+        if (closed || session !== cur) return;
+        if (err instanceof ApiError && err.status === 404) {
+          cur.final = true;
+          show('expired');
+          return;
+        }
+        // Transient network error: keep polling.
+      }
+      timer = setTimeout(poll, 1500);
+    }
+
+    async function cancelQuiet() {
+      const cur = session;
+      if (!cur || cur.final) return;
+      cur.final = true;
+      await del(`${base}/${encodeURIComponent(cur.id)}`).catch(() => {});
+    }
+
+    modal(`扫码登录 · ${name}`, (close) => {
+      closeModal = close;
+      return [
+        h('div.qr-wrap', box, state, detail, hint),
+        h('div.foot', refresh, h('button.btn.primary', { type: 'button', onClick: () => close() }, '关闭')),
+      ];
+    }).then(() => {
+      closed = true;
+      clearTimeout(timer);
+      cancelQuiet();
+    });
+    start();
   }
 
   async function importCookie(card, acc) {
@@ -212,6 +323,9 @@ const ACTION_LABEL = {
   'auth.logout': '退出登录',
   'account.cookie_import': '导入 Cookie',
   'account.cookie_check': '检查 Cookie',
+  'account.qr_start': '生成登录二维码',
+  'account.qr_login': '扫码登录结果',
+  'account.qr_cancel': '取消扫码登录',
   'settings.update': '修改设置',
   'library.delete': '删除音乐库曲目',
 };
@@ -229,7 +343,7 @@ async function audit(body) {
       list.append(h('div.log',
         h('span.muted', fmtDate(e.created_at)),
         h('span', e.actor || '—'),
-        h('span' + (e.success ? '' : '.danger'), [ACTION_LABEL[e.action] || e.action, e.target ? ` · ${e.target}` : '', e.detail && e.action === 'settings.update' ? ` · ${e.detail}` : ''].join('')),
+        h('span' + (e.success ? '' : '.danger'), [ACTION_LABEL[e.action] || e.action, e.target ? ` · ${e.target}` : '', e.detail && (e.action === 'settings.update' || e.action === 'account.qr_login') ? ` · ${e.detail}` : ''].join('')),
         h('span.muted.mono', { style: { fontSize: '12px' } }, e.ip || '')));
     }
     if (!list.children.length) list.append(h('div.empty', '还没有记录'));

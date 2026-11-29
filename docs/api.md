@@ -50,7 +50,7 @@
 
 ### 1.5 审计
 
-以下 admin 动作写入审计表 `web_audit_logs`，可用 `GET /api/admin/audit` 查看：admin 登录成功/失败、登出、导入平台 cookie、检查 cookie、修改设置、删除音乐库曲目。审计详情不含 cookie、密码等明文。
+以下 admin 动作写入审计表 `web_audit_logs`，可用 `GET /api/admin/audit` 查看：admin 登录成功/失败、登出、导入平台 cookie、检查 cookie、扫码登录（生成 / 结果 / 取消）、修改设置、删除音乐库曲目。审计详情不含 cookie、密码等明文。
 
 ## 2. 错误格式
 
@@ -153,6 +153,9 @@
 | 3a | GET | `/api/admin/accounts` | admin |
 | 3a | POST | `/api/admin/accounts/{platform}/cookie` | admin |
 | 3a | POST | `/api/admin/accounts/{platform}/check` | admin |
+| qr | POST | `/api/admin/accounts/{platform}/qr` | admin |
+| qr | GET | `/api/admin/accounts/{platform}/qr/{session_id}` | admin |
+| qr | DELETE | `/api/admin/accounts/{platform}/qr/{session_id}` | admin |
 | 3a | GET | `/api/admin/settings` | admin |
 | 3a | PATCH | `/api/admin/settings` | admin |
 | 3a | GET | `/api/admin/audit` | admin |
@@ -631,7 +634,8 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
       ],
       "can_import_cookie": true,
       "can_check_cookie": true,
-      "supported_logins": ["cookie", "qr"]
+      "supported_logins": ["cookie", "qr"],
+      "supports_qr": true
     }
   ]
 }
@@ -640,6 +644,7 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 - 平台返回的文字（`status.summary`、`status_error`、导入/检查的 `message`）先脱敏，再去掉 HTML（整页错误页只保留 `<title>` 和可见文字）、合并空白、截到 300 字符。
 - **cookie、token 等凭据永不明文返回**。`credentials` 只列配置文件里看起来是凭据的键（名字含 `cookie`、`token`、`music_u`、`sp_dc`、`key`、`secret`、`password`），`masked` 在长度 ≥ 16 时为 `••••` + 末 4 位，否则只有 `••••`；示例占位值（`YOUR_...`）算未配置。
 - `status` 来自平台的 `AccountStatus`，不支持的平台为 `null`；查询失败写在 `status_error`。
+- `supports_qr`：插件实现了 `QRLoginProvider`，且（若声明了登录方式）`supported_logins` 含 `"qr"`。目前为 netease、bilibili、kugou。
 
 ### `POST /api/admin/accounts/{platform}/cookie` — admin + CSRF
 
@@ -660,6 +665,56 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 ```json
 { "ok": true, "message": "cookie valid" }
 ```
+
+### 扫码登录（`supports_qr` 为 true 的平台）
+
+复用插件的 `QRLoginProvider`（与 Telegram `/login <platform> qr` 同一套逻辑），登录成功后由插件按原方式持久化凭据。服务器每个会话起一个 goroutine 驱动插件 `Poll`，**浏览器短轮询**状态（建议每 1.5 秒一次）。
+
+- **每个平台同时只有一个会话**：再次 `POST` 会先取消旧会话（旧 `session_id` 随即 `404`）。最近一个已结束的会话保留到下次 `POST`，便于读取终态。
+- **生命周期**：插件给的超时（netease/bilibili 3 分钟，kugou 2 分钟；未给为 3 分钟），服务器上限 5 分钟；到点为 `expired`。取消、服务器关闭（`Shutdown`）都会结束 goroutine 并调用插件 `CancelQRLogin`。
+- 所有响应、审计都**不含 cookie / token**；平台文字先脱敏再返回。
+
+#### `POST /api/admin/accounts/{platform}/qr` — admin + CSRF
+
+无请求体（或 `{}`）。响应：
+
+```json
+{
+  "session_id": "ZhReRTge…（43 字符随机 base64url）",
+  "image": "data:image/png;base64,iVBOR…",
+  "caption": "已生成 B站扫码二维码\n链接: https://…",
+  "expires_at": "2026-11-29T12:03:00Z",
+  "state": "waiting",
+  "message": "等待扫码"
+}
+```
+
+- `image` 永远是 `data:` URL：插件给 PNG/base64 就直接用；只给登录 URL 时服务器本地生成二维码 PNG，浏览器不访问任何第三方域名。
+- 错误：未知平台 `404 not_found`；不支持 `409 not_supported`；网易风控（`-462`）或平台限流 `429 platform_rate_limited`，`message` 如“当前出口 IP 被网易风控（-462），暂时无法生成/轮询二维码…”；其他插件错误 `502 upstream_error`（已脱敏）。
+
+#### `GET /api/admin/accounts/{platform}/qr/{session_id}` — admin
+
+```json
+{ "state": "scanned", "message": "B站二维码已扫码，等待确认", "expires_at": "…" }
+```
+
+| state | 含义 | 终态 |
+|---|---|---|
+| `waiting` | 等待扫码 | |
+| `scanned` | 已扫码，等待手机确认 | |
+| `confirmed` | 已确认，正在登录（插件若上报） | |
+| `success` | 登录成功；响应额外带 `account`（同 `GET /api/admin/accounts` 单条） | ✓ |
+| `expired` | 二维码过期 / 会话到时 | ✓ |
+| `canceled` | 已取消（`DELETE` 或被新会话替换） | ✓ |
+| `failed` | 插件报错，`message` 为原因（如网易风控） | ✓ |
+
+`session_id` 不匹配当前会话 → `404 not_found`（前端按过期处理）。
+
+#### `DELETE /api/admin/accounts/{platform}/qr/{session_id}` — admin + CSRF
+
+调用插件 `CancelQRLogin` 并结束轮询，响应 `{ "state": "canceled", "message": "已取消" }`（若已登录成功则仍返回 `success`）。
+
+审计动作：`account.qr_start`、`account.qr_login`（goroutine 结束时写终态，`success` 字段即是否登录成功）、`account.qr_cancel`。
 
 ---
 

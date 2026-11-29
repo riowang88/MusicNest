@@ -64,6 +64,7 @@ type accountDTO struct {
 	CanImportCookie bool              `json:"can_import_cookie"`
 	CanCheckCookie  bool              `json:"can_check_cookie"`
 	SupportedLogins []string          `json:"supported_logins"`
+	SupportsQR      bool              `json:"supports_qr"`
 }
 
 // credentialPairPattern matches "name=value" / "name: value" pairs whose name
@@ -166,6 +167,7 @@ func (s *Server) buildAccount(ctx context.Context, name string) accountDTO {
 	}
 	_, out.CanImportCookie = plat.(platform.CookieImporter)
 	_, out.CanCheckCookie = plat.(platform.CookieChecker)
+	_, out.SupportsQR = supportsQR(plat)
 	if lp, ok := plat.(platform.LoginMethodProvider); ok {
 		out.SupportedLogins = append(out.SupportedLogins, lp.SupportedLoginMethods()...)
 	}
