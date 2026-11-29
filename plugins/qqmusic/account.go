@@ -9,7 +9,7 @@ import (
 )
 
 func (q *QQMusicPlatform) SupportedLoginMethods() []string {
-	return []string{"cookie", "renew", "auto", "status"}
+	return []string{"qr", "cookie", "renew", "auto", "status"}
 }
 
 func (q *QQMusicPlatform) AccountStatus(ctx context.Context) (platform.AccountStatus, error) {

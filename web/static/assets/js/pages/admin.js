@@ -1,6 +1,6 @@
 // Admin: platform accounts, settings, API key, audit log. Admin sessions only.
 
-import { h, clear, icon, toast, modal, promptDialog, fmtDate, QUALITY_LABEL } from '../ui.js';
+import { h, clear, icon, toast, modal, debounce, fmtDate, QUALITY_LABEL } from '../ui.js';
 import { get, post, patch, del, errorText, ApiError } from '../api.js';
 import { navigate } from '../router.js';
 import { errorNotice } from './common.js';
@@ -97,7 +97,8 @@ async function accounts(body) {
     const state = h('div.qr-state', { role: 'status', 'aria-live': 'polite' }, '正在生成二维码…');
     const detail = h('div.muted.qr-detail');
     const refresh = h('button.btn', { type: 'button', hidden: true, onClick: () => start() }, '刷新二维码');
-    const hint = h('p.muted.qr-hint', `用 ${name} App 扫一扫。二维码只在这台 NAS 生成，登录凭据由插件保存在本地。`);
+    const scanApp = { qqmusic: '手机 QQ' }[acc.platform] || `${name} App`;
+    const hint = h('p.muted.qr-hint', `用 ${scanApp} 扫一扫。二维码只在这台 NAS 生成，登录凭据由插件保存在本地。`);
 
     const STATE_TEXT = {
       waiting: '等待扫码',
@@ -113,8 +114,10 @@ async function accounts(body) {
     function show(st, message) {
       state.textContent = STATE_TEXT[st] || st;
       state.className = 'qr-state' + (st === 'success' ? ' good' : st === 'failed' ? ' danger' : st === 'scanned' || st === 'confirmed' ? ' acc-text' : '');
-      // Platform detail only where it adds something (errors).
-      detail.textContent = st === 'failed' && message ? clip(message, 240) : '';
+      // Platform detail only where it adds something: errors, and odd
+      // upstream codes reported while still waiting (e.g. 需要行为验证码验证).
+      const odd = message && /状态码|验证|风控|失败|错误/.test(message);
+      detail.textContent = message && (st === 'failed' || ((st === 'waiting' || st === 'scanned') && odd)) ? clip(message, 240) : '';
       const stale = st === 'expired' || st === 'canceled' || st === 'failed';
       box.classList.toggle('stale', stale);
       box.disabled = !stale;
@@ -195,19 +198,75 @@ async function accounts(body) {
     start();
   }
 
-  async function importCookie(card, acc) {
-    const cookie = await promptDialog(`导入 Cookie · ${acc.display_name || acc.platform}`, {
-      multiline: true, okLabel: '导入', placeholder: 'MUSIC_U=…; __csrf=…',
-      hint: '从浏览器开发者工具复制完整 Cookie。只发送到这台 NAS，保存到配置文件；页面和审计日志都不会显示原文。',
+  function importCookie(card, acc) {
+    const name = acc.display_name || acc.platform;
+    const base = `/admin/accounts/${encodeURIComponent(acc.platform)}/cookie`;
+    const guide = acc.cookie_guide;
+    let seq = 0;
+    let lastOK = false;
+    const input = h('textarea.field.cookie-input', {
+      'aria-label': `${name} Cookie`, autofocus: true, spellcheck: false, autocomplete: 'off',
+      placeholder: '粘贴以下任意一种：\n· Cookie: a=1; b=2\n· 开发者工具 → 复制为 cURL\n· Cookie-Editor / EditThisCookie 导出的 JSON\n· cookies.txt（Netscape 格式）',
+      onInput: () => { result.replaceChildren(h('span.muted', '识别中…')); analyze(); },
     });
-    if (!cookie?.trim()) return;
-    try {
-      const r = await post(`/admin/accounts/${encodeURIComponent(acc.platform)}/cookie`, { cookie: cookie.trim() });
-      toast(r.message || (r.updated ? 'Cookie 已更新' : '未更新'));
-      if (r.account) fill(card, r.account);
-    } catch (err) {
-      toast(`导入失败：${errorText(err)}`, 'err');
+    const result = h('div.cookie-result', { role: 'status', 'aria-live': 'polite' });
+    const ok = h('button.btn.primary', { type: 'submit', disabled: true }, '导入');
+    const FORMAT = { header: 'Cookie 请求头', curl: 'cURL', json: 'JSON 导出', netscape: 'cookies.txt', raw: '纯文本' };
+
+    const analyze = debounce(async () => {
+      const text = input.value.trim();
+      const my = ++seq;
+      if (!text) { result.replaceChildren(); ok.disabled = true; return; }
+      try {
+        const a = await post(`${base}/parse`, { cookie: text });
+        if (my !== seq) return;
+        lastOK = !!a.ok;
+        ok.disabled = !a.ok;
+        result.replaceChildren(...renderAnalysis(a));
+      } catch (err) {
+        if (my !== seq) return;
+        ok.disabled = true;
+        result.replaceChildren(h('span.danger', errorText(err)));
+      }
+    }, 350);
+
+    function renderAnalysis(a) {
+      const rows = [h('div.muted', `识别为 ${FORMAT[a.format] || a.format}`)];
+      if (a.recognized?.length) rows.push(h('div', h('span.good', '✓ 已识别 '), a.recognized.map((n) => h('span.tag.mono', n))));
+      if (a.missing?.length) rows.push(h('div', h('span.danger', '✗ 缺少 '), a.missing.map((n) => h('span.tag.mono', n))));
+      if (a.ignored_other_domains) rows.push(h('div.muted', `已忽略其他网站的 ${a.ignored_other_domains} 个 Cookie`));
+      if (a.others?.length) rows.push(h('div.muted', `另有 ${a.others.length} 个其他 Cookie 一并导入`));
+      return rows;
     }
+
+    modal(`导入 Cookie · ${name}`, (close) => h('form.stack', {
+      onSubmit: async (e) => {
+        e.preventDefault();
+        const text = input.value.trim();
+        if (!text || !lastOK) return;
+        ok.disabled = true;
+        try {
+          const r = await post(base, { cookie: text });
+          toast(clip(r.message || (r.updated ? 'Cookie 已更新' : '未更新'), 120));
+          if (r.account) fill(card, r.account);
+          close(true);
+        } catch (err) {
+          if (err?.body?.analysis) result.replaceChildren(...renderAnalysis(err.body.analysis));
+          toast(`导入失败：${errorText(err)}`, 'err');
+          ok.disabled = false;
+        }
+      },
+    },
+    guide ? h('div.cookie-guide',
+      h('div', '需要：', guide.needed.map((n) => h('span.tag.mono', n))),
+      h('ol', guide.steps.map((st) => h('li', st))),
+      h('a', { href: guide.login_url, target: '_blank', rel: 'noopener noreferrer' }, `打开 ${name} 网页版登录 ↗`)) : null,
+    input,
+    result,
+    h('div.muted', { style: { fontSize: '13px', lineHeight: 1.5 } }, '只发送到这台 NAS，由插件保存到配置文件；页面和审计日志只显示 Cookie 名称，不显示值。'),
+    h('div.foot',
+      h('button.btn', { type: 'button', onClick: () => close(null) }, '取消'),
+      ok)));
   }
 }
 

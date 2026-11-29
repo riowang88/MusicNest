@@ -385,3 +385,28 @@ func TestQRStateMapping(t *testing.T) {
 		t.Errorf("final unknown -> %s", got)
 	}
 }
+
+func TestAccountsSortedByLoginCapability(t *testing.T) {
+	h, _ := newQRHarness(t)
+	admin := h.login(testAdminPassword)
+	body := expectStatus(t, h.do("GET", "/api/admin/accounts", nil, nil, admin), http.StatusOK, "")
+	var list struct {
+		Accounts []accountDTO `json:"accounts"`
+	}
+	_ = json.Unmarshal([]byte(body), &list)
+	var names []string
+	last := -1
+	for _, a := range list.Accounts {
+		names = append(names, a.Platform)
+		g := accountGroup(a)
+		if g < last {
+			t.Fatalf("accounts not grouped: %v", names)
+		}
+		last = g
+	}
+	// fakeqr (QR) first, fakedirect (cookie import) second, rest by name.
+	want := "fakeqr,fakedirect,applemusic,fakechunked,fakedecrypt,fakereferer"
+	if strings.Join(names, ",") != want {
+		t.Fatalf("order = %v, want %s", names, want)
+	}
+}
