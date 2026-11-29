@@ -550,7 +550,7 @@ type lyricRenderedDoc struct {
 // file, returning everything needed to send or edit the document message. The
 // caller owns filePath and must os.Remove it. ok is false if writing failed.
 func (h *LyricHandler) renderLyricDocument(ctx context.Context, lyrics *platform.Lyrics, baseName, platformName, trackID string, state lyricRenderState, requesterID int64) (lyricRenderedDoc, bool) {
-	payload := lyricPayloadFrom(lyrics, platformName)
+	payload := lyricpkg.PayloadFrom(lyrics, platformName)
 	resolved := lyricpkg.NormalizeFormat(state.format)
 
 	includeTranslation := state.includeTranslation
@@ -842,46 +842,6 @@ func (h *LyricHandler) sendLyricFallbackError(ctx context.Context, b *telego.Bot
 	}
 }
 
-// lyricPayloadFrom builds a lyric.Payload from a platform.Lyrics, deriving a
-// plain LRC track when only timestamped lines are present.
-func lyricPayloadFrom(lyrics *platform.Lyrics, platformName string) lyricpkg.Payload {
-	if lyrics == nil {
-		return lyricpkg.Payload{}
-	}
-	plain := strings.TrimSpace(lyrics.Plain)
-	if plain == "" && len(lyrics.Timestamped) > 0 {
-		plain = buildLRCFromTimestamped(lyrics.Timestamped)
-	} else if plain != "" {
-		plain = platform.NormalizeLRCTimestamps(lyrics.Plain)
-	}
-	source := platformName
-	if source == "qqmusic" {
-		source = "tencent"
-	}
-	return lyricpkg.Payload{
-		Lyric:       plain,
-		Translation: lyrics.Translation,
-		Roma:        lyrics.Roma,
-		RawYRC:      lyrics.RawYRC,
-		RawQRC:      lyrics.RawQRC,
-		RawLYS:      lyrics.RawLYS,
-		RawTTML:     lyrics.RawTTML,
-		Source:      source,
-	}
-}
-
-func buildLRCFromTimestamped(lines []platform.LyricLine) string {
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		text := strings.TrimSpace(line.Text)
-		if text == "" {
-			continue
-		}
-		out = append(out, fmt.Sprintf("[%s]%s", formatDuration(line.Time), text))
-	}
-	return strings.Join(out, "\n")
-}
-
 // buildLyricCaption renders an expandable preview of the lyric content plus a
 // line naming the current format and active translation/roma toggles. For
 // structured/markup formats the raw output is unreadable, so it previews the
@@ -1097,8 +1057,5 @@ func buildLyricFileNameForFormat(baseName, format string) string {
 }
 
 func formatDuration(d time.Duration) string {
-	minutes := int(d / time.Minute)
-	seconds := int((d % time.Minute) / time.Second)
-	centis := int((d % time.Second) / (10 * time.Millisecond))
-	return fmt.Sprintf("%02d:%02d.%02d", minutes, seconds, centis)
+	return lyricpkg.FormatLRCTimestamp(d)
 }

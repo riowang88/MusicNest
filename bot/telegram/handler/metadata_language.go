@@ -15,14 +15,6 @@ type localizedMetadataRepository interface {
 	SaveLocalizedSongMetadata(context.Context, *botpkg.LocalizedSongMetadata) error
 }
 
-// metadataRequestKey keeps names and embedded tags isolated between bot languages.
-func metadataRequestKey(ctx context.Context, platformName, key string) string {
-	if isAppleMusicPlatform(platformName) {
-		return key + ":lang:" + i18n.From(ctx).Lang()
-	}
-	return key
-}
-
 // localizeCachedSong overlays display names only. The cached audio, playback IDs,
 // links and lyrics remain untouched; old cache entries are upgraded on demand.
 func localizeCachedSong(ctx context.Context, manager platform.Manager, repo botpkg.SongRepository, song *botpkg.SongInfo) {

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/liuran001/MusicBot-Go/bot/pipeline"
 	"github.com/liuran001/MusicBot-Go/bot/platform"
 	"github.com/mymmrac/telego"
 )
@@ -95,14 +96,14 @@ func TestMatchPlaylistURL_ResolvesSodaAlbumShortLinkShareText(t *testing.T) {
 		matchedID:    "album:6696534425410209793",
 	})
 
-	originalResolver := shortURLResolver
-	shortURLResolver = func(ctx context.Context, manager platform.Manager, urlStr string) (string, error) {
+	originalResolver := pipeline.ShortURLResolver
+	pipeline.ShortURLResolver = func(ctx context.Context, manager platform.Manager, urlStr string) (string, error) {
 		if urlStr == "https://qishui.douyin.com/s/ixBVdUyy/" {
 			return "https://music.douyin.com/qishui/share/album?album_id=6696534425410209793&auto_play_bgm=1", nil
 		}
 		return urlStr, nil
 	}
-	defer func() { shortURLResolver = originalResolver }()
+	defer func() { pipeline.ShortURLResolver = originalResolver }()
 
 	text := "专辑《看我72变》 https://qishui.douyin.com/s/ixBVdUyy/ @汽水音乐"
 	platformName, collectionID, matched := matchPlaylistURL(context.Background(), manager, text)
@@ -132,14 +133,14 @@ func TestSearchPredicate_PrefersPlaylistForResolvedSodaAlbumShareText(t *testing
 		matchedID:    "album:6696534425410209793",
 	})
 
-	originalResolver := shortURLResolver
-	shortURLResolver = func(ctx context.Context, manager platform.Manager, urlStr string) (string, error) {
+	originalResolver := pipeline.ShortURLResolver
+	pipeline.ShortURLResolver = func(ctx context.Context, manager platform.Manager, urlStr string) (string, error) {
 		if urlStr == "https://qishui.douyin.com/s/ixBVdUyy/" {
 			return "https://music.douyin.com/qishui/share/album?album_id=6696534425410209793&auto_play_bgm=1", nil
 		}
 		return urlStr, nil
 	}
-	defer func() { shortURLResolver = originalResolver }()
+	defer func() { pipeline.ShortURLResolver = originalResolver }()
 
 	text := "专辑《看我72变》 https://qishui.douyin.com/s/ixBVdUyy/ @汽水音乐"
 	baseText, _, _ := parseTrailingOptions(text, manager)
