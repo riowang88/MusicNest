@@ -177,6 +177,7 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 - 两个中转线路（gh.acmsz.top、gh.monlor.com）对 linux-amd64 / linux-arm64 包都返回 206。
 - 未签名：macOS 包未公证，Windows 包无 Authenticode，首次运行可能被系统拦截。
 - 文章：Obsidian `公众号文章/MusicNest/01-MusicNest 1.0.0：NAS 上的音乐库，搜到就能听，下载自带标签和歌词.md`、`MusicNest 1.0.0 发版说明.md`（5 张图在 `attachments/`）；博客 https://wtblog.wang/posts/musicnest-1-0-0/ （wtblog `5bfea58`，分类 MusicNest）。
+- 封面（2026-11-29 补充的规则）：每个版本配一张 2.35:1 横版封面（2350×1000 PNG，匹配公众号封面比例），1.0.0 的是 `attachments/musicnest-100-cover.png`，已放进发版说明、文章和博客（frontmatter `image:`）。模板 `docs/cover/cover.html`，完整规则见仓库根目录 `CLAUDE.md`。
 - 以后发版的流程：PR 合进 main → CI 绿 → 在 main 提交上打 `vX.Y.Z` tag → CI 出 Release 和镜像 → 用整理过的发版说明替换 Release 正文 → 核对资产、SHA、镜像标签 → Obsidian 存一份、wtblog 发一份。
 
 ## 原计划（Phase 1–5 已全部完成，保留作对照）
