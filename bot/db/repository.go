@@ -130,6 +130,9 @@ func NewSQLiteRepository(cacheDSN, dataDSN string, gormLogger logger.Interface, 
 	if err := dataDB.AutoMigrate(&UserSettingsModel{}, &BotStatModel{}, &GroupSettingsModel{}, &PluginSettingModel{}, &FavoriteModel{}); err != nil {
 		return nil, err
 	}
+	if err := migrateWebModels(dataDB); err != nil {
+		return nil, err
+	}
 
 	if err := migrateSettingsAutoLinkDetect(dataDB); err != nil {
 		return nil, err
