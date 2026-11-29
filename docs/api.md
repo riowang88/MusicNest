@@ -652,7 +652,7 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 - `status` 来自平台的 `AccountStatus`，不支持的平台为 `null`；查询失败写在 `status_error`。
 - `supports_qr`：插件实现了 `QRLoginProvider`，且（若声明了登录方式）`supported_logins` 含 `"qr"`。目前为 netease、bilibili、kugou、qqmusic（手机 QQ 扫码，ptlogin2）。汽水（soda）不支持：抖音 SSO 取码接口返回 JS 反爬挑战页。
 - `cookie_guide`：支持导入 Cookie 且有内置说明的平台（netease、bilibili、qqmusic、soda、applemusic）给出官方网页登录地址、需要的 Cookie 名和 2–3 步获取方法；其他为 `null`。
-- **排序**：先支持扫码的平台，再支持导入 Cookie 的，最后只能查状态的；组内按平台名。
+- **排序**：先支持扫码的平台，再支持导入 Cookie 的，再只能查状态/检查的（spotify、youtubemusic），最后没有账号功能的；组内按平台名。
 
 ### `POST /api/admin/accounts/{platform}/cookie` — admin + CSRF
 

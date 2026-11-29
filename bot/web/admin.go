@@ -217,8 +217,8 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 		for range names {
 			<-done
 		}
-		// QR-capable first, then cookie import, then status-only; name order
-		// within each group.
+		// QR-capable first, then cookie import, then status-only, then
+		// platforms without accounts; name order within each group.
 		sort.SliceStable(results, func(i, j int) bool { return accountGroup(results[i]) < accountGroup(results[j]) })
 		accounts = results
 	}
@@ -231,8 +231,10 @@ func accountGroup(a accountDTO) int {
 		return 0
 	case a.CanImportCookie:
 		return 1
+	case a.CanCheckCookie || a.Status != nil || a.StatusError != nil:
+		return 2 // status / check only (spotify, youtubemusic)
 	default:
-		return 2
+		return 3 // no account at all
 	}
 }
 

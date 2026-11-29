@@ -97,7 +97,8 @@ async function accounts(body) {
     const state = h('div.qr-state', { role: 'status', 'aria-live': 'polite' }, '正在生成二维码…');
     const detail = h('div.muted.qr-detail');
     const refresh = h('button.btn', { type: 'button', hidden: true, onClick: () => start() }, '刷新二维码');
-    const hint = h('p.muted.qr-hint', `用 ${name} App 扫一扫。二维码只在这台 NAS 生成，登录凭据由插件保存在本地。`);
+    const scanApp = { qqmusic: '手机 QQ' }[acc.platform] || `${name} App`;
+    const hint = h('p.muted.qr-hint', `用 ${scanApp} 扫一扫。二维码只在这台 NAS 生成，登录凭据由插件保存在本地。`);
 
     const STATE_TEXT = {
       waiting: '等待扫码',
