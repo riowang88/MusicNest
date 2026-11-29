@@ -152,6 +152,10 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - youtubemusic、spotify（含 Widevine 链路）改完立即生效，其他平台标「重启后生效」。代理密码只存不回传，审计里只记路由。
 - **测试连接**：用该平台实际生效的路由请求平台首页和 `ipinfo.io/json`，显示状态码、延迟、实际连接的地址、出口国家 / 网络（IP 掩码）；失败时指出卡在 DNS / TCP / TLS / 等待响应哪一步。
 - **YouTube 检查**：每次 HTTP 调用按阶段计时并写日志，状态探测上限 5s，失败原因显示在卡片上。
+- **已上线 NAS**（PR [riowang88/MusicNest#6](https://github.com/riowang88/MusicNest/pull/6)，`35e0f7a`）。容器内「测试连接」实测（直连）：
+  - youtubemusic：remote `[2001::1]:443`，卡在 TCP 连接，8s 超时，**DNS 污染坐实**；spotify：remote `[2001::a27d:2006]` / `108.160.170.44`，同样连不上。
+  - netease 200 / 43ms，kuwo 200 / 473ms，applemusic 200 / 2.8s，joox 200 / 733ms，jamendo 200 / 832ms；直连出口都是 CN 中国移动。**netease 走的是国内出口**，所以 -462 不是被分到海外，而是网易对这个家宽 IP 或匿名请求做了风控（之前「被分到 SG」的推测不成立）。
+  - 已把 youtubemusic、spotify 的 API 和下载路由都设为 `http://172.17.0.1:7777`（容器访问 NAS 上的 flclash），即时生效。测试结果：youtubemusic 200 / 476ms、spotify 200 / 534ms，出口都是 SG。youtubemusic 状态检查从 6000ms 超时降到 917ms，显示「InnerTube 搜索可访问（访客模式）」；spotify 能连通，但还没导入 `sp_dc`。
 - 验证：全量测试通过，config / web / download 跑了 `-race`；会话从同一局域网的 Mac 复现了 DNS 污染，并验证走 flclash 后检查从超时（5000ms）降到 684ms。
 
 ### 仍未验证 / 待办
