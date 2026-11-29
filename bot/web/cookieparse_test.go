@@ -224,7 +224,7 @@ func TestCookieParserSodaWrongDomain(t *testing.T) {
 		"curl":     renderCurl("partner.qishui.com", partner),
 	} {
 		a := analyzeCookieInput("soda", text)
-		if a.OK || len(a.Missing) == 0 || len(a.Warnings) == 0 || !strings.Contains(a.Warnings[0], "合作平台") || !slices.Contains(a.IgnoredDomains, "qishui.com") && !slices.Contains(a.IgnoredDomains, "partner.qishui.com") {
+		if a.OK || len(a.Missing) == 0 || len(a.Warnings) == 0 || !strings.Contains(a.Warnings[0], "www.douyin.com") || !slices.Contains(a.IgnoredDomains, "qishui.com") && !slices.Contains(a.IgnoredDomains, "partner.qishui.com") {
 			t.Fatalf("%s: partner cookies not rejected with a hint: %+v", label, a)
 		}
 		if b, _ := json.Marshal(a); strings.Contains(string(b), "VALUE") {
@@ -237,9 +237,15 @@ func TestCookieParserSodaWrongDomain(t *testing.T) {
 	if !a.OK || len(a.Warnings) != 1 || strings.Contains(a.normalized, "PARTNER") || !strings.Contains(a.normalized, "sessionid=DOUYINSESSION") {
 		t.Fatalf("mixed: %+v %q", a, a.normalized)
 	}
-	// cURL copied from music.douyin.com is fine.
-	a = analyzeCookieInput("soda", renderCurl("music.douyin.com", []sampleCookie{{"sessionid", "DOUYINSESSION", ""}, {"ttwid", "TTWID", ""}}))
+	// cURL from www.douyin.com is clean.
+	a = analyzeCookieInput("soda", renderCurl("www.douyin.com", []sampleCookie{{"sessionid", "DOUYINSESSION", ""}, {"ttwid", "TTWID", ""}}))
 	if !a.OK || len(a.Warnings) != 0 {
+		t.Fatalf("www.douyin.com curl: %+v", a)
+	}
+	// music.douyin.com is the partner back office: accepted (same cookie
+	// domain) but warned.
+	a = analyzeCookieInput("soda", renderCurl("music.douyin.com", []sampleCookie{{"sessionid", "DOUYINSESSION", ""}}))
+	if !a.OK || len(a.Warnings) != 1 || !strings.Contains(a.Warnings[0], "合作平台") {
 		t.Fatalf("music.douyin.com curl: %+v", a)
 	}
 }

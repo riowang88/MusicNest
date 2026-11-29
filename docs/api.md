@@ -151,6 +151,7 @@
 | 3b | GET | `/api/playlists/{id}/m3u8` | listener |
 | 3b | POST | `/api/playlists/{id}/export` | listener |
 | 3a | GET | `/api/admin/accounts` | admin |
+| cache | GET | `/api/admin/accounts/{platform}` | admin |
 | 3a | POST | `/api/admin/accounts/{platform}/cookie` | admin |
 | cookie | POST | `/api/admin/accounts/{platform}/cookie/parse` | admin |
 | 3a | POST | `/api/admin/accounts/{platform}/check` | admin |
@@ -618,6 +619,15 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 
 ### `GET /api/admin/accounts` — admin
 
+**状态缓存**：各平台的 `AccountStatus` 大多要请求上游（汽水要连续请求两次），以前每次打开都要等最慢的平台（NAS 上实测 10 s）。现在服务器在内存里缓存每个平台的状态：
+
+- 列表默认**不等待**任何上游：有缓存就直接返回（附 `checked_at`、`check_ms`），没有缓存的平台 `view.state` 为 `loading`（“查询中”）。缓存缺失、超过 2 分钟或上次超时，会在后台刷新（每个平台同时只跑一次），此时 `refreshing: true`。
+- 前端对 `refreshing` 或 `loading` 的卡片逐个请求 `GET /api/admin/accounts/{platform}`，各自填充。
+- 单个平台的状态查询最多 6 秒；超时 `view.state` 为 `timeout`（“检查超时”），保留上次结果；插件迟到的结果仍会写回缓存。
+- 导入 Cookie、扫码成功后返回的 `account` 一定是重新查询的；“检查”会让该平台缓存失效。
+- `?fresh=1`：旧行为，等待各平台（单个最多 6 秒）。
+- 服务器日志每个平台一行 `account status platform=… duration_ms=…`，超时为 `account status timed out`。
+
 ```json
 {
   "accounts": [
@@ -662,12 +672,16 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 - `supports_qr`：插件实现了 `QRLoginProvider`，且（若声明了登录方式）`supported_logins` 含 `"qr"`。目前为 netease、bilibili、kugou、qqmusic（手机 QQ 扫码，ptlogin2）。汽水（soda）不支持：抖音 SSO 取码接口返回 JS 反爬挑战页。
 - `cookie_guide`：支持导入 Cookie 且有内置说明的平台（netease、bilibili、qqmusic、soda、applemusic、spotify、youtubemusic）给出官方网页登录地址、需要的 Cookie 名和 2–3 步获取方法；其他为 `null`。
 - `view`：给卡片用的精简视图，服务器从 `status` 的结构化字段（`logged_in`、`nickname`、`user_id`、`expires_at`）推导，必要时再解析 `summary` 文本：
-  - `state` / `label`：`logged_in` 已登录、`logged_out` 未登录、`expired` 已过期（`expires_at` 已过，或配置了凭据但平台说不可用/失效/用户未登录）、`error` 异常（`status_error` 非空）、`unsupported` 不支持查询。
+  - `state` / `label`：`logged_in` 已登录、`logged_out` 未登录、`expired` 已过期（`expires_at` 已过，或配置了凭据但平台说不可用/失效/用户未登录）、`unverified` 无法验证（凭据已导入，但平台接口没有返回账号信息，如抖音要求签名/风控）、`timeout` 检查超时、`loading` 查询中、`error` 异常（`status_error` 非空）、`unsupported` 不支持查询。
   - `account`：昵称 + 掩码 UID（首尾各 2 位），无昵称时 `UID 12****78`。
   - `tier` / `expiry`：从摘要里名字含 VIP/会员/等级/音质、到期/有效期的行取值；`expires_at` 优先。
   - `health`：凭据健康一句话，如“凭据有效 · 已开启自动续期”“凭据已失效，请重新登录或导入”，汽水会给出抖音返回的原因。
   - `details`：`summary` 按行解析成 `{key, value}`（非 `key: value` 的行 `key` 为空），前端放进折叠的“详情”，连同 `status_error` 和掩码凭据。
 - **排序**：先支持扫码的平台，再支持导入 Cookie 的，再只能查状态/检查的（spotify、youtubemusic），最后没有账号功能的；组内按平台名。
+
+### `GET /api/admin/accounts/{platform}` — admin
+
+返回 `{ "account": {…同上单条…} }`。缓存 15 秒内的直接返回，否则重新查询（并发请求合并为一次），最多等 6 秒，超时为 `timeout` 状态。
 
 ### `POST /api/admin/accounts/{platform}/cookie` — admin + CSRF
 
@@ -703,8 +717,8 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 - `format`：`header` / `curl` / `json` / `netscape` / `raw`（无 `name=value` 结构的纯文本）。
 - `missing` 里一组可替代的名字用“或”连接，如 `"qqmusic_key 或 qm_keyst"`。
 - `others` 最多 40 个；`ok` 为 false 时 `POST …/cookie` 会拒绝。
-- 各平台必需项：netease `MUSIC_U`；bilibili `SESSDATA`+`bili_jct`+`DedeUserID`；qqmusic `uin`（或 `wxuin`/`p_uin`）+`qqmusic_key`（或 `qm_keyst`）；soda `sessionid`/`sessionid_ss`/`sid_tt`/`sid_guard` 之一（**只收 douyin.com 的 Cookie**）；applemusic `media-user-token`（只交值）；spotify `sp_dc`（只交值，写入插件配置 `sp_dc` 并立即生效）；youtubemusic `SID`/`__Secure-3PSID`/`__Secure-1PSID` 之一 + `SAPISID`/`__Secure-3PAPISID`/`__Secure-1PAPISID` 之一（写入插件配置 `cookie` 并立即生效）。未内置说明的平台原样透传（旧行为）。
-- `ignored_domains`：被丢弃的其它网站域名（最多 10 个）；`warnings`：给人看的提示。汽水只粘了 qishui.com / 汽水音乐合作平台的 Cookie 时 `ok=false`，提示必须在 music.douyin.com 或 www.douyin.com 登录后复制——这些 Cookie 在抖音接口上返回“用户未登录”。
+- 各平台必需项：netease `MUSIC_U`；bilibili `SESSDATA`+`bili_jct`+`DedeUserID`；qqmusic `uin`（或 `wxuin`/`p_uin`）+`qqmusic_key`（或 `qm_keyst`）；soda `sessionid`/`sessionid_ss`/`sid_tt`/`sid_guard` 之一（**只收 douyin.com 的 Cookie**，应来自抖音网页版 www.douyin.com；从 music.douyin.com——汽水音乐合作平台——复制的 cURL 会收下但给出警告）；applemusic `media-user-token`（只交值）；spotify `sp_dc`（只交值，写入插件配置 `sp_dc` 并立即生效）；youtubemusic `SID`/`__Secure-3PSID`/`__Secure-1PSID` 之一 + `SAPISID`/`__Secure-3PAPISID`/`__Secure-1PAPISID` 之一（写入插件配置 `cookie` 并立即生效）。未内置说明的平台原样透传（旧行为）。
+- `ignored_domains`：被丢弃的其它网站域名（最多 10 个）；`warnings`：给人看的提示。汽水只粘了 qishui.com 的 Cookie 时 `ok=false`，提示在抖音网页版 www.douyin.com 扫码登录后复制。
 - Spotify 网页 OAuth（`-spotify-login` 那套）**没有**接到 Web：它保存的 AP 凭据文件运行时没有任何代码读取，下载走的是 `sp_dc` + Widevine，所以 Web 上提供的是 `sp_dc` 导入。
 
 ### `POST /api/admin/accounts/{platform}/check` — admin + CSRF

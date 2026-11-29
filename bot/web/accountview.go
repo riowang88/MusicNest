@@ -13,7 +13,7 @@ import (
 // account line, tier/expiry and credential health. Everything else (raw
 // summary, cookie names, masked credentials) goes into a collapsed 详情.
 type accountView struct {
-	State   string       `json:"state"` // logged_in | logged_out | expired | error | unsupported
+	State   string       `json:"state"` // logged_in | logged_out | expired | unverified | timeout | loading | error | unsupported
 	Label   string       `json:"label"`
 	Account string       `json:"account,omitempty"`
 	Tier    string       `json:"tier,omitempty"`
@@ -124,6 +124,9 @@ func (s *Server) buildAccountView(ctx context.Context, plat platform.Platform, o
 		statusLine = v.Details[0].Value
 	}
 	switch {
+	case !st.LoggedIn && strings.Contains(st.Summary, "无法验证登录"):
+		v.State, v.Label = "unverified", "无法验证"
+		v.Health = "Cookie 已导入，但平台接口没有返回账号信息（可能需要签名或被风控），无法确认是否登录"
 	case st.LoggedIn && !expiredByTime:
 		v.State, v.Label = "logged_in", "已登录"
 		parts := []string{"凭据有效"}

@@ -40,7 +40,10 @@ type cookieSpec struct {
 	ValueOnly bool
 	// WrongDomainHint is shown when cookies from other sites were dropped.
 	WrongDomainHint string
-	Guide           cookieGuide
+	// HostHints warn (without rejecting) about cURL copied from a host that
+	// shares the cookie domain but is the wrong site.
+	HostHints map[string]string
+	Guide     cookieGuide
 }
 
 type cookieGuide struct {
@@ -80,17 +83,21 @@ var cookieSpecs = map[string]cookieSpec{
 		}},
 	},
 	"soda": {
-		// The plugin authenticates against www.douyin.com, so only douyin.com
-		// session cookies work. qishui.com and the 汽水音乐合作平台 (creator
-		// back office) sessions are rejected by douyin with 用户未登录.
+		// The plugin authenticates against www.douyin.com, so it needs a
+		// 抖音网页版 (www.douyin.com) session. music.douyin.com is the
+		// 汽水音乐合作平台 (creator back office), not a web player, and
+		// qishui.com is a landing page.
 		Domains:         []string{"douyin.com"},
 		Required:        [][]string{{"sessionid", "sessionid_ss", "sid_tt", "sid_guard"}},
 		Optional:        []string{"uid_tt", "uid_tt_ss", "ttwid", "odin_tt", "msToken", "passport_csrf_token"},
-		WrongDomainHint: "汽水需要抖音（douyin.com）的登录 Cookie；汽水音乐合作平台 / qishui.com 的 Cookie 在抖音接口上无效。请在 music.douyin.com 或 www.douyin.com 扫码登录后再复制。",
-		Guide: cookieGuide{LoginURL: "https://music.douyin.com/", Needed: []string{"sessionid（或 sid_tt / sid_guard）"}, Steps: []string{
-			"电脑浏览器打开 music.douyin.com（汽水音乐网页版）或 www.douyin.com，用抖音 App 扫码登录。不要用「汽水音乐合作平台」/ 创作者后台，那里的 Cookie 无效。",
-			"F12 → 网络(Network)，刷新，右键任一 www.douyin.com 或 music.douyin.com 请求 → 复制为 cURL，整段粘贴到这里。",
-			"导入后点「检查」：显示昵称即成功；若提示「用户未登录」，说明 Cookie 不是抖音登录态。",
+		WrongDomainHint: "汽水需要抖音网页版（www.douyin.com）的登录 Cookie；qishui.com 的 Cookie 在抖音接口上无效。请在 www.douyin.com 用抖音 App 扫码登录后再复制。",
+		HostHints: map[string]string{
+			"music.douyin.com": "这段 cURL 来自 music.douyin.com（汽水音乐合作平台 / 创作者后台）。建议改从 www.douyin.com 的请求复制：插件用抖音网页版接口验证登录。",
+		},
+		Guide: cookieGuide{LoginURL: "https://www.douyin.com/", Needed: []string{"sessionid（或 sid_tt / sid_guard）"}, Steps: []string{
+			"电脑浏览器打开抖音网页版 www.douyin.com，用抖音 App 扫码登录（汽水音乐和抖音是同一个账号）。不要用 music.douyin.com，那是「汽水音乐合作平台」创作者后台。",
+			"F12 → 网络(Network)，刷新，右键任一 www.douyin.com 请求 → 复制为 cURL，整段粘贴到这里。",
+			"导入后点「检查」：显示昵称即成功；提示「用户未登录」说明 Cookie 不是抖音登录态；提示「无法验证」说明抖音接口要求签名或风控，Cookie 可能仍然有效。",
 		}},
 	},
 	"spotify": {
@@ -378,6 +385,11 @@ func analyzeCookieInput(platformName, raw string) cookieAnalysis {
 		a.Warnings = append(a.Warnings, msg)
 	} else if a.Ignored > 0 && spec.WrongDomainHint != "" && slices.ContainsFunc(a.IgnoredDomains, func(d string) bool { return strings.Contains(d, "qishui") }) {
 		a.Warnings = append(a.Warnings, "已忽略 qishui.com 的 Cookie。"+spec.WrongDomainHint)
+	}
+	if format == cookieFormatCurl && len(cookies) > 0 {
+		if hint, ok := spec.HostHints[strings.ToLower(cookies[0].Domain)]; ok {
+			a.Warnings = append(a.Warnings, hint)
+		}
 	}
 	for _, n := range order {
 		if !known[n] {

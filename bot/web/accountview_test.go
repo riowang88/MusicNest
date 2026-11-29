@@ -110,3 +110,12 @@ func TestAccountViewSurvivesRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountViewUnverified(t *testing.T) {
+	h := newHarness(t)
+	v := viewFor(t, h, &fakePlatform{name: "soda"}, &accountStatusDTO{Summary: "- 状态: Cookie 已导入，但抖音接口未返回账号信息，当前无法验证登录（可能需要请求签名或被风控）\n- 探测: profile/self: HTTP 200 空响应\n- 关键字段: sessionid"},
+		maskedSecret{Key: "cookie", Configured: true})
+	if v.State != "unverified" || v.Label != "无法验证" || !strings.Contains(v.Health, "签名") {
+		t.Fatalf("view = %+v", v)
+	}
+}

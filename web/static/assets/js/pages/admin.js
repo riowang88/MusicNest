@@ -32,15 +32,37 @@ const IMPORT_LABEL = { applemusic: '导入 Token', spotify: '导入 sp_dc' };
 
 async function accounts(body) {
   clear(body, head('平台账号', '登录状态决定可下载的音质。Cookie 只保存在 NAS 本地，页面只显示状态与掩码，不会回传明文。'), h('div.empty', '加载中…'));
+  // The list comes from the server's status cache (instant); cards whose
+  // status is missing or being refreshed are fetched one by one and fill in
+  // independently.
   const data = await get('/admin/accounts');
   const grid = h('div.grid');
-  for (const acc of data.accounts || []) grid.append(accountCard(acc));
+  const cards = new Map();
+  for (const acc of data.accounts || []) {
+    const card = accountCard(acc);
+    cards.set(acc.platform, card);
+    grid.append(card);
+  }
   clear(body, head('平台账号', '登录状态决定可下载的音质。Cookie 只保存在 NAS 本地，页面只显示状态与掩码，不会回传明文。'), grid);
+  for (const acc of data.accounts || []) {
+    if (acc.refreshing || acc.view?.state === 'loading') refreshCard(cards.get(acc.platform));
+  }
 
   function accountCard(acc) {
     const card = h('div.tile.card', { dataset: { platform: acc.platform } });
     fill(card, acc);
     return card;
+  }
+
+  async function refreshCard(card) {
+    if (!card || !card.isConnected) return;
+    card.classList.add('acc-refreshing');
+    try {
+      const r = await get(`/admin/accounts/${encodeURIComponent(card.dataset.platform)}`);
+      if (r.account && card.isConnected) fill(card, r.account);
+    } catch { /* keep the cached card */ } finally {
+      card.classList.remove('acc-refreshing');
+    }
   }
 
   function fill(card, acc) {
@@ -60,6 +82,7 @@ async function accounts(body) {
       v.tier || v.expiry ? h('div.acc-line.acc-tier', [v.tier, v.expiry].filter(Boolean).join(' · ')) : null,
       v.health ? h('div.acc-line.acc-health.health-' + v.state, { title: v.health }, clip(v.health, 120)) : null,
       v.state === 'unsupported' && !creds.length && !acc.can_check_cookie ? h('div.acc-line.muted', '无需账号') : null,
+      acc.checked_at && v.state !== 'unsupported' ? h('div.acc-checked', `状态更新于 ${fmtAgo(acc.checked_at)}` + (acc.check_ms ? ` · 用时 ${(acc.check_ms / 1000).toFixed(1)}s` : '') + (acc.refreshing ? ' · 刷新中…' : '')) : null,
       hasDetails ? h('details.acc-details', { open: !!open },
         h('summary', '详情'),
         details.length ? h('dl.acc-kv', details.map((d) => d.key
@@ -86,6 +109,7 @@ async function accounts(body) {
       const full = (r.ok ? '✓ ' : '✗ ') + (r.message || (r.ok ? '有效' : '无效'));
       msg.textContent = clip(full);
       msg.title = full;
+      refreshCard(card).then(() => { const m = card.querySelector('.acc-msg'); if (m) { m.className = 'acc-msg ' + (r.ok ? 'good' : 'danger'); m.textContent = clip(full); m.title = full; } });
     } catch (err) {
       msg.className = 'acc-msg danger';
       msg.textContent = clip(errorText(err));
@@ -428,6 +452,13 @@ async function audit(body) {
 
 function head(title, lead) {
   return h('div.page-head', h('div', h('h1.title', title), h('p.lead', lead)));
+}
+function fmtAgo(iso) {
+  const t = new Date(iso);
+  const sec = Math.max(0, Math.round((Date.now() - t.getTime()) / 1000));
+  if (sec < 60) return '刚刚';
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
+  return t.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 function kv(k, v) { return h('div', h('div.k', k), h('div.v', { title: String(v) }, clip(v))); }
 // Upstream errors can embed whole HTML pages; keep cards readable.

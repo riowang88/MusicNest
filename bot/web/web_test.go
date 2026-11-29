@@ -58,7 +58,14 @@ func (c *fakeConfig) GetPluginConfig(name string) (config.PluginConfig, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p, ok := c.plugins[name]
-	return p, ok
+	if !ok {
+		return nil, false
+	}
+	cp := make(config.PluginConfig, len(p))
+	for k, v := range p {
+		cp[k] = v
+	}
+	return cp, true
 }
 
 func (c *fakeConfig) SetGlobalKeys(pairs map[string]string) error {
