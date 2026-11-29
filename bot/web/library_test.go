@@ -169,6 +169,9 @@ func (f *fakeLibrary) addTrack(platName, trackID, title string) (*db.LibraryTrac
 type fakePlaylistPlatform struct {
 	*fakePlatform
 	total int
+	// failPages makes every request past the first page fail.
+	failPages bool
+	calls     int
 }
 
 func (p *fakePlaylistPlatform) MatchPlaylistURL(raw string) (string, bool) {
@@ -187,6 +190,10 @@ func (p *fakePlaylistPlatform) GetPlaylist(ctx context.Context, id string) (*pla
 	}
 	offset := platform.PlaylistOffsetFromContext(ctx)
 	limit := platform.PlaylistLimitFromContext(ctx)
+	p.calls++
+	if p.failPages && offset > 0 {
+		return nil, errors.New("HTTP 504")
+	}
 	if limit <= 0 {
 		limit = 2
 	}
@@ -879,4 +886,109 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("condition not met within 5s")
+}
+
+func TestPlaylistPartialFetchIsReportedAndSyncKeepsItems(t *testing.T) {
+	old := importRetryDelay
+	importRetryDelay = time.Millisecond
+	t.Cleanup(func() { importRetryDelay = old })
+	h := newHarness(t)
+	h.withLibrary()
+	key := map[string]string{apiKeyHeader: testAPIKey}
+	fake := h.srv.opts.Platforms.Get("fakelist").(*fakePlaylistPlatform)
+
+	resp := h.do("POST", "/api/playlists/import", map[string]any{"url": "https://playlist.fake/p/big"}, key, nil)
+	body := expectStatus(t, resp, http.StatusCreated, "")
+	var imp struct {
+		Playlist         playlistDTO `json:"playlist"`
+		Incomplete       bool        `json:"incomplete"`
+		SourceTrackCount int         `json:"source_track_count"`
+	}
+	decodeInto(t, body, &imp)
+	if imp.Incomplete || imp.SourceTrackCount != 5 || imp.Playlist.ItemCount != 5 {
+		t.Fatalf("complete import: %s", body)
+	}
+
+	fake.failPages = true
+	fake.calls = 0
+	resp = h.do("POST", fmt.Sprintf("/api/playlists/%d/sync", imp.Playlist.ID), nil, key, nil)
+	body = expectStatus(t, resp, http.StatusOK, "")
+	var sync struct {
+		Removed    int         `json:"removed"`
+		Incomplete bool        `json:"incomplete"`
+		Playlist   playlistDTO `json:"playlist"`
+	}
+	decodeInto(t, body, &sync)
+	if !sync.Incomplete || sync.Removed != 0 || sync.Playlist.ItemCount != 5 {
+		t.Fatalf("partial sync must not remove items: %s", body)
+	}
+	if fake.calls != 1+3 { // first page + 3 attempts at the second
+		t.Fatalf("page calls = %d, want 4", fake.calls)
+	}
+
+	resp = h.do("POST", "/api/playlists/import", map[string]any{"url": "https://playlist.fake/p/big2"}, key, nil)
+	body = expectStatus(t, resp, http.StatusCreated, "")
+	decodeInto(t, body, &imp)
+	if !imp.Incomplete || imp.Playlist.ItemCount != 2 {
+		t.Fatalf("partial import must say so: %s", body)
+	}
+}
+
+func TestQuickPlaySkipsDRMSources(t *testing.T) {
+	h := newHarness(t)
+	h.withLibrary()
+	am := h.srv.opts.Platforms.Get("applemusic").(*fakePlatform)
+	am.tracks = []platform.Track{{ID: "am1", Title: "Song"}}
+	h.cfg.values["DefaultPlatform"] = "applemusic"
+
+	resp := h.do("GET", "/api/quick?q=Song&key="+testAPIKey, nil, nil, nil)
+	expectStatus(t, resp, http.StatusFound, "")
+	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "/api/play/fakedirect/1?") {
+		t.Fatalf("Location = %q, want a playable platform", loc)
+	}
+	// download may use the DRM source (the pipeline decrypts it).
+	resp = h.do("GET", "/api/quick?q=Song&action=download&key="+testAPIKey, nil, nil, nil)
+	body := expectStatus(t, resp, http.StatusAccepted, "")
+	if !strings.Contains(body, `"platform":"applemusic"`) {
+		t.Fatalf("download: %s", body)
+	}
+	// An explicit platform is honoured.
+	resp = h.do("GET", "/api/quick?q=Song&platform=fakereferer&key="+testAPIKey, nil, nil, nil)
+	expectStatus(t, resp, http.StatusNotFound, "not_found") // fakereferer has no tracks
+	resp = h.do("GET", "/api/quick?q=Song&platform=nope&key="+testAPIKey, nil, nil, nil)
+	expectStatus(t, resp, http.StatusBadRequest, "bad_request")
+}
+
+func TestQuickPlayPicksPlayableHitAndLibraryTerms(t *testing.T) {
+	h := newHarness(t)
+	lib := h.withLibrary()
+	direct := h.srv.opts.Platforms.Get("fakedirect").(*fakeAccountPlatform)
+	// The first hit has no stream (paid / unavailable); the second does.
+	direct.tracks = []platform.Track{{ID: "missing", Title: "Song"}, {ID: "2", Title: "Song"}}
+
+	resp := h.do("GET", "/api/quick?q=Song&key="+testAPIKey, nil, nil, nil)
+	expectStatus(t, resp, http.StatusFound, "")
+	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "/api/play/fakedirect/2?") {
+		t.Fatalf("Location = %q, want the playable hit", loc)
+	}
+
+	// Every term must match some field; the library copy wins over search.
+	if _, err := lib.addTrack("fakedirect", "missing", "Paid Song"); err != nil {
+		t.Fatal(err)
+	}
+	resp = h.do("GET", "/api/quick?q=paid%20artist&key="+testAPIKey, nil, nil, nil)
+	expectStatus(t, resp, http.StatusFound, "")
+	if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, "/api/play/fakedirect/missing?") {
+		t.Fatalf("Location = %q, want the library track", loc)
+	}
+	resp = h.do("GET", resp.Header.Get("Location"), nil, nil, nil)
+	expectStatus(t, resp, http.StatusOK, "")
+	if resp.Header.Get(playModeHeader) != "library" {
+		t.Fatalf("play mode %q", resp.Header.Get(playModeHeader))
+	}
+	resp = h.do("GET", "/api/library/tracks?q=paid%20nomatch", nil, map[string]string{apiKeyHeader: testAPIKey}, nil)
+	body := expectStatus(t, resp, http.StatusOK, "")
+	if !strings.Contains(body, `"total":0`) {
+		t.Fatalf("AND terms: %s", body)
+	}
 }

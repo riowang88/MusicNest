@@ -2,7 +2,8 @@
 
 本文是 MusicNest Web/API（`bot/web`）的接口契约，前端（`web/`）、小爱音箱、快捷指令都按本文对接。
 
-- **状态列**：`3a` = 已在 Phase 3a 实现；`3b` = 计划在 Phase 3b 实现（依赖 `bot/library`），形状已定，实现时如需调整会同步改本文。
+- **状态列**：`3a` = Phase 3a 实现；`3b` = Phase 3b 实现（依赖 `bot/library`）。两者均已实现，形状以本文为准。
+- 音乐库未启用（`LibraryDir` 不可用）时，下载、事件、音乐库、歌单接口一律返回 `503 library_disabled`；`/api/play` 跳过库内命中，`/api/quick?action=download` 返回 503。
 - 服务只在设置了 `WebListenAddr`（或 `MUSICBOT_WEBLISTENADDR`）时启动，例如 `:8080`。
 - 所有接口前缀 `/api`。请求、响应体都是 `application/json; charset=utf-8`，除非另有说明（音频流、SSE、m3u8）。
 - 字段名一律 snake_case；时间是 RFC 3339 UTC 字符串；时长单位毫秒（`duration_ms`）。
@@ -40,7 +41,7 @@
 ### 1.3 API Key
 
 - 请求头 `X-API-Key: <key>` 或 `Authorization: Bearer <key>`。
-- 播放类 GET 接口（`/api/play/...`、`/api/quick`、`/api/library/tracks/{id}/stream`）额外接受查询参数 `?key=<key>`，因为 `<audio src>`、小爱音箱、快捷指令无法加请求头。注意它会出现在访问日志里，只在局域网使用。
+- 播放类 GET 接口（`/api/play/...`、`/api/quick`、`/api/library/tracks/{id}/stream`、`/api/library/tracks/{id}/cover`）额外接受查询参数 `?key=<key>`，因为 `<audio src>`、小爱音箱、快捷指令无法加请求头。注意它会出现在访问日志里，只在局域网使用。
 
 ### 1.4 登录限速
 
@@ -49,7 +50,7 @@
 
 ### 1.5 审计
 
-以下 admin 动作写入审计表 `web_audit_logs`，可用 `GET /api/admin/audit` 查看：admin 登录成功/失败、登出、导入平台 cookie、检查 cookie、修改设置。审计详情不含 cookie、密码等明文。
+以下 admin 动作写入审计表 `web_audit_logs`，可用 `GET /api/admin/audit` 查看：admin 登录成功/失败、登出、导入平台 cookie、检查 cookie、修改设置、删除音乐库曲目。审计详情不含 cookie、密码等明文。
 
 ## 2. 错误格式
 
@@ -66,14 +67,17 @@
 | 401 | `invalid_credentials` | 登录密码错误 |
 | 403 | `forbidden` | 权限不足（listener 访问 admin、API Key 访问 admin） |
 | 403 | `csrf_failed` | CSRF token 缺失/不匹配，或跨站 Origin |
+| 403 | `forbidden` | 也用于库文件路径越出 `LibraryDir`、指向 `.incoming` 或指向库外的符号链接 |
 | 404 | `not_found` | 平台、曲目或资源不存在 |
 | 409 | `drm_download_required` | Widevine 源（Apple Music、Spotify）不能在线播放，需先下载 |
 | 409 | `download_required` | 源只能经自定义下载器（解密/拼接）获取，不能在线播放，需先下载 |
 | 409 | `setting_env_locked` | 该设置被 `MUSICBOT_*` 环境变量覆盖，改配置文件无效 |
-| 409 | `not_supported` | 平台不支持该操作（如不支持导入 cookie） |
+| 409 | `not_supported` | 平台不支持该操作（如不支持导入 cookie、平台无歌词、本地歌单无来源可同步） |
+| 409 | `job_active` | 重试一个仍在排队/运行的下载任务 |
 | 429 | `rate_limited` | 登录失败过多 |
 | 502 | `upstream_error` | 平台接口或 CDN 出错 |
 | 503 | `login_disabled` | 对应密码未配置 |
+| 503 | `library_disabled` | 音乐库未启用（`LibraryDir` 不可用） |
 | 500 | `internal` | 服务器内部错误 |
 
 平台错误映射：`platform.ErrNotFound` → 404 `not_found`；`ErrUnavailable` → 404 `unavailable`；`ErrAuthRequired` → 409 `platform_auth_required`；`ErrRateLimited` → 429 `platform_rate_limited`；`ErrInvalidQuality` → 409 `quality_unavailable`；`ErrUnsupported` → 409 `not_supported`；其余 → 502 `upstream_error`。
@@ -119,7 +123,8 @@
 | 3a | GET | `/api/search` | listener |
 | 3a | GET | `/api/resolve` | listener |
 | 3a | GET | `/api/tracks/{platform}/{id}` | listener |
-| 3a | GET | `/api/play/{platform}/{id}` | listener |
+| 3a/3b | GET | `/api/play/{platform}/{id}` | listener |
+| 3b | GET | `/api/lyrics/{platform}/{id}` | listener |
 | 3b | GET | `/api/quick` | listener |
 | 3b | POST | `/api/downloads` | listener |
 | 3b | GET | `/api/downloads` | listener |
@@ -248,18 +253,18 @@
 
 ---
 
-## 7. 在线播放 `3a`（库内命中为 3b）
+## 7. 在线播放 `3a`（库内命中 `3b`）
 
 ### `GET /api/play/{platform}/{id}?quality=&proxy=1` — listener（可用 `?key=`）
 
 - `quality` 缺省用 `OnlinePlayQuality`（默认 `high`）。
 - 决策顺序：
-  1. *(3b)* 该曲目已在音乐库 → 本地文件，等价于 `/api/library/tracks/{id}/stream`。
+  1. 该曲目（同 platform + track_id）已在音乐库且文件存在 → 本地文件，等价于 `/api/library/tracks/{id}/stream`（`200`/`206`，带 `ETag`）。文件丢失时回退到下面的在线逻辑。
   2. 平台为 Widevine 源（`applemusic`、`spotify`）→ `409 drm_download_required`。
   3. 平台返回的下载信息需要自定义下载器（解密/拼接，如汽水音乐）→ `409 download_required`。
   4. 无特殊请求头、无强制分片、未带 `proxy=1` → **`302`**，`Location` 为官方 CDN 直链，`Cache-Control: no-store`。
   5. 否则 **NAS 代理**：服务端带上平台要求的请求头（Referer、User-Agent 等）请求 CDN，透传客户端 `Range`，返回 `200` 或 `206`，透传 `Content-Type`、`Content-Length`、`Content-Range`、`Accept-Ranges`。要求有界分片的源（YouTube Music）由服务端拆成多个有界请求拼接返回。
-- 响应头 `X-MusicNest-Play-Mode: direct | proxy` 标明走了哪条路。
+- 响应头 `X-MusicNest-Play-Mode: library | direct | proxy` 标明走了哪条路。
 - 前端约定：直链播放失败（`<audio>` error）时自动用 `?proxy=1` 重试一次。
 - 409 响应体额外带 `platform`、`track_id`，前端据此提示"先下载"并可直接调 `POST /api/downloads`。
 
@@ -268,12 +273,27 @@
   "platform": "applemusic", "track_id": "123" }
 ```
 
-### `GET /api/quick?q=&action=play|download&quality=` — listener（可用 `?key=`）`3b`
+### `GET /api/lyrics/{platform}/{id}?format=lrc|json&translation=1` — listener `3b`
+
+给在线播放（未下载）的曲目显示同步歌词。
+
+- 已在库且有 `.lrc` → 返回库内歌词；否则调平台歌词接口并转成 LRC。
+- 响应头 `X-MusicNest-Lyrics-Source: library | online`。
+- `format=lrc`（默认）：`text/plain; charset=utf-8`。在线歌词默认不合并翻译，`translation=1` 时合并。
+- `format=json`：同 `/api/library/tracks/{id}/lyrics?format=json`，`{ "lines": [ { "time_ms", "text", "translation"? } ] }`；在线歌词总是带翻译（有的话）。
+- 平台不提供歌词 → `409 not_supported`；无带时间轴的歌词 → `404 not_found`；平台错误按 §2 映射。
+
+### `GET /api/quick?q=&action=play|download&quality=&platform=&format=json` — listener（可用 `?key=`）`3b`
 
 给小爱音箱 / 快捷指令用的一步接口。
 
-- `action=play`（默认）：解析 `q` → `302` 到 `/api/play/{platform}/{id}?key=...`（若用会话鉴权则不带 key）。
-- `action=download`：解析 `q` → 建下载任务，返回 `202` + DownloadJob。
+- `q`：链接、"平台 ID" 或关键词。`platform` 可选，限定只在该平台解析/搜索（未知平台 → `400`）。
+- `action=play`（默认）：
+  1. `q` 是关键词时，先在音乐库里找（每个空格分隔的词都要命中标题/艺人/专辑），命中直接用库内曲目（瞬时）。
+  2. 否则按 `/api/resolve` 的规则解析；如果解析结果不能在线播放（Widevine 源、付费/下架、需要自定义下载器），按搜索顺序在非 DRM 平台里取第一个**确实能拿到播放地址**的搜索结果。这一步要逐个询问平台，实测 9–22 秒（酷我付费曲较多时更慢），且可能挑中翻唱/DJ 版；常听的歌建议先下载入库。
+  3. 返回 **`302`** 到 `/api/play/{platform}/{id}?key=...`（用 API Key 鉴权时带上同一个 key，音箱可直接拉取；用会话鉴权时不带 key）。`quality` 会透传给 play。
+  4. `format=json` 时不跳转，返回 `200`：`{ "platform", "track_id", "url": "http://host/api/play/...?key=...", "track": Track|null, "in_library": bool }`，`url` 是按请求 Host 拼的绝对地址。
+- `action=download`：解析 `q` → 建下载任务，返回 `202` + DownloadJob（不做"可播放"筛选，DRM 源也能下载）。
 - 解析失败 → `404 not_found`。
 
 ---
@@ -294,13 +314,18 @@
   "artist": "Artist",
   "album": "Album",
   "library_track_id": null,
+  "path": "Artist/Album/03 Song.flac",
   "error": null,
   "created_at": "...",
   "updated_at": "..."
 }
 ```
 
-`status`：`queued` | `running` | `done` | `failed` | `canceled` | `skipped`（库里已有不低于请求音质的同一曲目）。`error` 失败时为 `{ "code", "message" }`。
+- `id` 形如 `j_<数字>`；路径参数和 `before` 也接受纯数字。
+- `status`：`queued` | `running` | `done` | `failed` | `canceled` | `skipped`（库里已有不低于请求音质的同一曲目）。
+- `error` 失败时为 `{ "code": "download_failed", "message": "<原因>" }`，取消时为 `{ "code": "canceled", ... }`，否则 `null`。
+- `title` / `artist` / `album` 在排队时来自平台元数据（异步获取，刚创建时可能为空串），完成后来自库内记录；`path`（相对 `LibraryDir`）只在完成后出现。
+- `progress.total` 未知时为 0。
 
 ### `POST /api/downloads` — listener + CSRF
 
@@ -308,7 +333,7 @@
 { "platform": "netease", "track_id": "1824020871", "quality": "lossless" }
 ```
 
-或 `{ "query": "链接或关键词", "quality": "..." }`。`quality` 缺省用 `WebDefaultQuality`。响应 `202` + DownloadJob。
+或 `{ "query": "链接或关键词", "quality": "..." }`。`quality` 缺省用 `WebDefaultQuality`。响应 `202` + DownloadJob。未知平台 → `404`；平台不支持下载 → `409 not_supported`；解析失败 → `404`。
 
 ### `GET /api/downloads?status=&limit=&before=` — listener
 
@@ -316,13 +341,17 @@
 { "jobs": [ DownloadJob, ... ], "next_before": "j_..." }
 ```
 
+`status` 可逗号分隔多个值；`limit` 默认 50、上限 200；按 id 倒序；`next_before` 为 `null` 表示没有更多。混合 `done`/`skipped` 与其它状态时，某页可能少于 `limit` 条。
+
 ### `GET /api/downloads/{id}` — listener → DownloadJob
 
 ### `DELETE /api/downloads/{id}` — listener + CSRF
 
-取消排队或运行中的任务，响应 `204`。已完成的任务从列表中移除，不删文件。
+取消排队或运行中的任务（任务变为 `canceled`，仍留在列表里），响应 `204`。对已结束的任务（done/skipped/failed/canceled）调用则把它从列表中删除，不删文件。
 
 ### `POST /api/downloads/{id}/retry` — listener + CSRF → `202` + DownloadJob
+
+用原任务的平台、曲目、音质新建一个任务（新 id），原任务保留。任务仍在排队/运行 → `409 job_active`。
 
 ---
 
@@ -330,7 +359,12 @@
 
 ### `GET /api/events` — listener
 
-`Content-Type: text/event-stream`。每 25 秒发一条注释行 `: ping` 保活。支持 `Last-Event-ID` 断线续传（服务端保留最近 256 条）。
+`Content-Type: text/event-stream; charset=utf-8`，带 `Cache-Control: no-cache, no-transform` 和 `X-Accel-Buffering: no`（避免 nginx 类反代缓冲事件）。
+
+- 连接后先发 `retry: 3000` 和注释 `: connected`；之后每 25 秒发一条注释行 `: ping` 保活。
+- 断线续传：请求头 `Last-Event-ID`（浏览器 `EventSource` 自动带）或查询参数 `?last_event_id=`，补发该 id 之后、仍在服务端缓冲（最近 256 条）里的事件。id 是进程内递增计数，服务重启后从 1 重来，客户端带的 id 大于当前最大值时不补发；重连后应以 REST 列表为准刷新一次。
+- 客户端处理太慢（缓冲 256 条满）时会丢事件，不会阻塞服务端；同样靠 REST 刷新补齐。
+- 客户端断开或服务关闭时连接立即结束。
 
 ```
 id: 42
@@ -344,9 +378,9 @@ data: {"type":"library.added","track":{...LibraryTrack...}}
 
 | event | data.type | 说明 |
 |---|---|---|
-| `job` | `job.queued` `job.started` `job.progress` `job.done` `job.failed` `job.canceled` | 下载任务状态变化；`job.progress` 最多每 500ms 一条 |
-| `library` | `library.added` `library.updated` `library.removed` | 音乐库变化 |
-| `playlist` | `playlist.updated` | 歌单同步/下载进度 |
+| `job` | `job.queued` `job.started` `job.progress` `job.done` `job.failed` `job.canceled` | 下载任务状态变化，`data.job` 为 DownloadJob；`job.progress` 每任务最多每 500ms 一条（100% 那条总会发）；`job.done` 也用于 `skipped` |
+| `library` | `library.added` `library.updated` `library.removed` | 音乐库变化，`data.track` 为 LibraryTrack；`updated` = 音质升级替换 |
+| `playlist` | `playlist.updated` | 歌单改名、增删条目、排序、同步后发，`data.playlist` 为 Playlist（整单下载的进度看 `job` 事件） |
 
 ---
 
@@ -385,13 +419,18 @@ data: {"type":"library.added","track":{...LibraryTrack...}}
 { "tracks": [ LibraryTrack, ... ], "total": 1024 }
 ```
 
+- `q`：空格分隔的多个词，每个词都要命中标题、艺人、专辑或专辑艺人之一（子串、不分大小写仅限 ASCII）。
+- `artist`：精确匹配艺人或专辑艺人；`album`：精确匹配专辑。
+- `sort`：`added`（默认，新的在前）| `title` | `artist`（专辑艺人、专辑、碟号、曲号）。
+- `limit` 默认 100、上限 500；`offset` 默认 0。
+
 ### `GET /api/library/tracks/{id}` — listener → LibraryTrack
 
 ### `GET /api/library/tracks/{id}/stream` — listener（可用 `?key=`）
 
 音频文件，支持 `Range`（`200` / `206` / `416`），`Content-Type` 按扩展名，带 `ETag`、`Last-Modified`。
 
-### `GET /api/library/tracks/{id}/cover` — listener
+### `GET /api/library/tracks/{id}/cover` — listener（可用 `?key=`）
 
 `image/jpeg`（或 png），无封面 → `404`。支持 `If-None-Match`。
 
@@ -400,8 +439,13 @@ data: {"type":"library.added","track":{...LibraryTrack...}}
 - `lrc`（默认）：`text/plain; charset=utf-8`，同名 `.lrc` 内容。
 - `json`：`{ "lines": [ { "time_ms": 1234, "text": "...", "translation": "..." } ] }`。
 - 无歌词 → `404`。
+- `json` 的解析规则：同一时间戳的第二行视为翻译；`[ar:]` 等标签行和无时间轴的行忽略；按时间排序。
+
+stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`、绝对路径、`.incoming` 下的半成品、指向库外的符号链接一律 `403 forbidden`，不存在 → `404`。
 
 ### `DELETE /api/library/tracks/{id}?delete_file=true` — admin + CSRF → `204`
+
+删除库记录；`delete_file=true` 时同时删音频和同名 `.lrc`，并清理因此变空的专辑/艺人目录（只剩 `cover.jpg` 也算空）。写审计 `library.delete`，发 `library.removed` 事件。
 
 ---
 
@@ -454,7 +498,7 @@ data: {"type":"library.added","track":{...LibraryTrack...}}
 
 ### `POST /api/playlists/{id}/items` — listener + CSRF
 
-`{ "items": [ { "platform": "netease", "track_id": "..." } ], "position": null }` → `{ "items": [ PlaylistItem, ... ] }`。`position` 为 `null` 追加到末尾。
+`{ "items": [ { "platform": "netease", "track_id": "..." } ], "position": null }` → `{ "items": [ PlaylistItem, ... ] }`。`position` 为 `null`（或超出范围）追加到末尾。一次 1–500 条；服务端尽量取一次元数据做快照，取不到也照样加入。手动加入的条目不会被 sync 删除。
 
 ### `DELETE /api/playlists/{id}/items/{item_id}` — listener + CSRF → `204`
 
@@ -464,23 +508,34 @@ data: {"type":"library.added","track":{...LibraryTrack...}}
 
 ### `POST /api/playlists/import` — listener + CSRF
 
-`{ "url": "平台歌单或专辑链接", "name": null }` → `201` + `{ "playlist": Playlist, "items": [...] }`。
+`{ "url": "平台歌单或专辑链接", "name": null }` → `201` + `{ "playlist": Playlist, "items": [...], "incomplete": false, "source_track_count": 15 }`。
+
+- 链接识别用各平台的歌单匹配器（`pipeline.MatchPlaylistURL`）；酷我等平台的专辑链接也走这里。不认识的链接 → `404 not_found`。
+- 按平台给的总数分页拉全（每页大小取第一页的条数，最多 2000 首，总耗时上限 2 分钟，每页失败重试 3 次）。仍拉不全时照样建歌单，`incomplete: true`，`source_track_count` 为平台报的总数。实测：酷我 464 首的专辑在第 238 首处持续返回 HTTP 504。
+- `name` 缺省用平台歌单名。
 
 ### `POST /api/playlists/{id}/sync` — listener + CSRF
 
-按 `source` 重新拉取，新增追加、源中已删除的条目移除（本地手动添加的保留）。→ `{ "added": 3, "removed": 1, "playlist": Playlist }`。
+按 `source` 重新拉取，新增追加、源中已删除的条目移除（本地手动添加的保留），已有条目刷新元数据快照。→ `{ "added": 3, "removed": 1, "playlist": Playlist, "incomplete": false, "source_track_count": 42 }`。**拉取不完整时不删除任何条目**（只追加），避免一次接口失败清掉半张歌单。本地歌单 → `409 not_supported`。
 
 ### `POST /api/playlists/{id}/download` — listener + CSRF
 
-`{ "quality": "lossless" }` → `202` + `{ "jobs": [ DownloadJob, ... ], "skipped": 30 }`。
+`{ "quality": "lossless" }`（可省略 body，缺省 `WebDefaultQuality`）→ `202` + `{ "jobs": [ DownloadJob, ... ], "skipped": 30 }`。已在库的条目计入 `skipped` 不建任务；同一曲目只建一个任务。个别条目建任务失败时多一个 `failed: [ { platform, track_id, error } ]`。付费/下架曲目会在任务执行时失败（`job.failed`），不在这里报。
 
 ### `GET /api/playlists/{id}/m3u8` — listener
 
-`audio/x-mpegurl; charset=utf-8`，只含已下载条目，路径相对 `LibraryDir/Playlists/`（即 `../Artist/Album/NN Title.ext`）。
+`audio/x-mpegurl; charset=utf-8`，只含已下载且文件存在的条目，路径相对 `LibraryDir/Playlists/`（即 `../Artist/Album/NN Title.ext`）：
+
+```
+#EXTM3U
+#PLAYLIST:第二天堂
+#EXTINF:68,林俊杰 - 一开始(Demo)
+../林俊杰/第二天堂/01 一开始(Demo).mp3
+```
 
 ### `POST /api/playlists/{id}/export` — listener + CSRF
 
-把上面的 m3u8 写到 `LibraryDir/Playlists/<name>.m3u8`（供 Navidrome / xiaomusic 读取）→ `{ "path": "Playlists/通勤.m3u8", "entries": 30, "missing": 12 }`。
+把上面的 m3u8 写到 `LibraryDir/Playlists/<name>.m3u8`（供 Navidrome 等读取）→ `{ "path": "Playlists/通勤.m3u8", "entries": 30, "missing": 12 }`。文件名按库内的文件名清洗规则处理；同名歌单会互相覆盖。原子写入（先写 `.part` 再 rename）。
 
 ---
 
@@ -597,4 +652,4 @@ data: {"type":"library.added","track":{...LibraryTrack...}}
 
 `limit` 默认 50、上限 200；按 `id` 倒序。`next_before` 为 `null` 表示没有更早的记录。
 
-`action` 取值：`auth.login`、`auth.login_failed`、`auth.logout`、`account.cookie_import`、`account.cookie_check`、`settings.update`。
+`action` 取值：`auth.login`、`auth.login_failed`、`auth.logout`、`account.cookie_import`、`account.cookie_check`、`settings.update`、`library.delete`。

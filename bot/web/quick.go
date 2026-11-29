@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/liuran001/MusicBot-Go/bot/db"
 	"github.com/liuran001/MusicBot-Go/bot/library"
 )
 
@@ -28,8 +30,46 @@ func (s *Server) handleQuick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	qualityRaw := strings.TrimSpace(q.Get("quality"))
+	explicit := ""
+	names := s.searchOrder()
+	if raw := strings.TrimSpace(q.Get("platform")); raw != "" {
+		name, known := s.resolvePlatformName(raw)
+		if !known {
+			writeError(w, http.StatusBadRequest, "bad_request", "unknown platform: "+raw)
+			return
+		}
+		explicit, names = name, []string{name}
+	}
+	keyword := !strings.Contains(query, "://")
 
-	platName, trackID, ok := s.resolveQuery(r.Context(), query)
+	var platName, trackID string
+	ok := false
+	if action == "play" && keyword {
+		// A speaker asking for a song it already has plays the local copy.
+		platName, trackID, ok = s.libraryMatch(r.Context(), query, explicit)
+	}
+	if !ok {
+		if explicit != "" {
+			// Links and IDs of that platform resolve as usual; anything else
+			// is a keyword search on that platform only.
+			platName, trackID, ok = s.resolveQuery(r.Context(), explicit+" "+query)
+			if ok && platName != explicit {
+				ok = false
+			}
+		} else {
+			platName, trackID, ok = s.resolveQuery(r.Context(), query)
+		}
+		switch {
+		case action == "play" && keyword && (!ok || !s.playableOnline(r.Context(), platName, trackID, qualityRaw)):
+			// The first search hit can be a paid, region-locked or DRM
+			// track; a speaker needs one that actually streams.
+			if p, id, found := s.searchPlayable(r.Context(), names, query, qualityRaw); found {
+				platName, trackID, ok = p, id, true
+			}
+		case !ok && explicit != "":
+			platName, trackID, ok = s.searchFirst(r.Context(), names, query)
+		}
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "could not resolve query to a track")
 		return
@@ -157,4 +197,123 @@ func (s *Server) handleOnlineLyrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeLyrics(w, format, text, "online")
+}
+
+// libraryMatch finds the newest library track matching every term of query,
+// limited to onlyPlatform when set.
+func (s *Server) libraryMatch(ctx context.Context, query, onlyPlatform string) (string, string, bool) {
+	if !s.libraryEnabled() {
+		return "", "", false
+	}
+	rows, _, err := s.opts.Data.ListLibraryTracksFiltered(ctx, db.LibraryTrackQuery{Q: query, Limit: 20})
+	if err != nil {
+		return "", "", false
+	}
+	for _, row := range rows {
+		if onlyPlatform != "" && row.Platform != onlyPlatform {
+			continue
+		}
+		if _, _, err := s.libraryFile(row.RelPath); err == nil {
+			return row.Platform, row.TrackID, true
+		}
+	}
+	return "", "", false
+}
+
+// playableOnline reports whether /api/play can stream the track without
+// downloading it first (not DRM, the platform hands out a URL, no custom
+// downloader).
+func (s *Server) playableOnline(ctx context.Context, platName, trackID, qualityRaw string) bool {
+	if _, drm := drmPlatforms[platName]; drm {
+		return false
+	}
+	fallback := s.cfgString("OnlinePlayQuality")
+	if fallback == "" {
+		fallback = "high"
+	}
+	quality, err := s.parseQualityOr(qualityRaw, fallback)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	info, err := s.getFetcher().DownloadInfo(ctx, s.opts.Platforms, platName, trackID, quality)
+	if err != nil || info == nil || info.Downloader != nil {
+		return false
+	}
+	return strings.TrimSpace(info.URL) != "" || len(info.CandidateURLs) > 0
+}
+
+// searchPlayable returns the first search hit, across names in order, that
+// playableOnline accepts.
+func (s *Server) searchPlayable(ctx context.Context, names []string, keyword, qualityRaw string) (string, string, bool) {
+	deadline := time.Now().Add(25 * time.Second)
+	for _, name := range names {
+		if _, drm := drmPlatforms[name]; drm {
+			continue
+		}
+		plat := s.opts.Platforms.Get(name)
+		if plat == nil || !plat.SupportsSearch() {
+			continue
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		sctx, cancel := context.WithTimeout(ctx, searchPlatformBudget)
+		tracks, err := plat.Search(sctx, keyword, 5)
+		cancel()
+		if err != nil {
+			continue
+		}
+		// Check this platform's hits concurrently, keep search order.
+		ok := make([]bool, len(tracks))
+		var wg sync.WaitGroup
+		for i := range tracks {
+			id := strings.TrimSpace(tracks[i].ID)
+			if id == "" {
+				continue
+			}
+			wg.Add(1)
+			go func(i int, id string) {
+				defer wg.Done()
+				ok[i] = s.playableOnline(ctx, name, id, qualityRaw)
+			}(i, id)
+		}
+		wg.Wait()
+		for i := range tracks {
+			if ok[i] {
+				return name, strings.TrimSpace(tracks[i].ID), true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// searchFirst searches the given platforms in order and returns the first hit.
+func (s *Server) searchFirst(ctx context.Context, names []string, keyword string) (string, string, bool) {
+	if keyword == "" || strings.Contains(keyword, "://") {
+		return "", "", false
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for _, name := range names {
+		if time.Now().After(deadline) {
+			break
+		}
+		plat := s.opts.Platforms.Get(name)
+		if plat == nil || !plat.SupportsSearch() {
+			continue
+		}
+		sctx, cancel := context.WithTimeout(ctx, searchPlatformBudget)
+		tracks, err := plat.Search(sctx, keyword, 3)
+		cancel()
+		if err != nil {
+			continue
+		}
+		for _, t := range tracks {
+			if id := strings.TrimSpace(t.ID); id != "" {
+				return name, id, true
+			}
+		}
+	}
+	return "", "", false
 }

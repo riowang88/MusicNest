@@ -29,6 +29,9 @@ const (
 	maxNewItems     = 500
 )
 
+// importRetryDelay is the backoff unit between page retries (tests shrink it).
+var importRetryDelay = time.Second
+
 type playlistSourceDTO struct {
 	Platform   string `json:"platform"`
 	PlaylistID string `json:"playlist_id"`
@@ -341,20 +344,22 @@ func (s *Server) handlePlaylistReorder(w http.ResponseWriter, r *http.Request) {
 
 // fetchCollection loads every track of a platform playlist (or album, for
 // platforms whose playlist matcher also accepts album links), paging until
-// TrackCount is reached, a page adds nothing new, or maxImportTracks.
-func (s *Server) fetchCollection(ctx context.Context, platName, collectionID string) (*platform.Playlist, []platform.Track, error) {
+// TrackCount is reached, a page adds nothing new, or maxImportTracks. Each
+// page is retried before giving up; complete is false when the platform
+// reported more tracks than could be fetched.
+func (s *Server) fetchCollection(ctx context.Context, platName, collectionID string) (*platform.Playlist, []platform.Track, bool, error) {
 	plat := s.opts.Platforms.Get(platName)
 	if plat == nil {
-		return nil, nil, platform.NewNotFoundError(platName, "playlist", collectionID)
+		return nil, nil, false, platform.NewNotFoundError(platName, "playlist", collectionID)
 	}
 	ctx, cancel := context.WithTimeout(ctx, importBudget)
 	defer cancel()
 	first, err := plat.GetPlaylist(ctx, collectionID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	if first == nil {
-		return nil, nil, platform.NewNotFoundError(platName, "playlist", collectionID)
+		return nil, nil, false, platform.NewNotFoundError(platName, "playlist", collectionID)
 	}
 	seen := map[string]bool{}
 	var tracks []platform.Track
@@ -372,14 +377,34 @@ func (s *Server) fetchCollection(ctx context.Context, platName, collectionID str
 		return n
 	}
 	add(first.Tracks)
-	for len(tracks) < first.TrackCount && len(tracks) < maxImportTracks {
-		pctx := platform.WithPlaylistOffset(ctx, len(tracks))
-		pctx = platform.WithPlaylistLimit(pctx, importPageSize)
-		page, err := plat.GetPlaylist(pctx, collectionID)
-		if err != nil {
-			if len(tracks) == 0 {
-				return nil, nil, err
+	want := min(first.TrackCount, maxImportTracks)
+	// Page with the size the platform chose for the first page so every
+	// offset is page-aligned: plugins map (offset, limit) to upstream pages,
+	// and an unaligned window makes them fetch an oversized page (kuwo
+	// answers that with HTTP 504 on large albums).
+	pageSize := importPageSize
+	if n := len(first.Tracks); n >= 10 && n <= 100 {
+		pageSize = n
+	}
+	for len(tracks) < want {
+		var page *platform.Playlist
+		var err error
+		for attempt := 0; attempt < 3; attempt++ {
+			if attempt > 0 {
+				select {
+				case <-ctx.Done():
+					return first, tracks, false, nil
+				case <-time.After(time.Duration(attempt) * importRetryDelay):
+				}
 			}
+			pctx := platform.WithPlaylistOffset(ctx, len(tracks))
+			pctx = platform.WithPlaylistLimit(pctx, pageSize)
+			page, err = plat.GetPlaylist(pctx, collectionID)
+			if err == nil {
+				break
+			}
+		}
+		if err != nil {
 			s.logWarn("playlist import: page fetch failed, keeping partial list", "platform", platName, "id", collectionID, "offset", len(tracks), "error", err)
 			break
 		}
@@ -387,7 +412,7 @@ func (s *Server) fetchCollection(ctx context.Context, platName, collectionID str
 			break
 		}
 	}
-	return first, tracks, nil
+	return first, tracks, len(tracks) >= want, nil
 }
 
 func (s *Server) handlePlaylistImport(w http.ResponseWriter, r *http.Request) {
@@ -409,7 +434,7 @@ func (s *Server) handlePlaylistImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "not a supported playlist or album link")
 		return
 	}
-	src, tracks, err := s.fetchCollection(r.Context(), platName, collectionID)
+	src, tracks, complete, err := s.fetchCollection(r.Context(), platName, collectionID)
 	if err != nil {
 		writePlatformError(w, err)
 		return
@@ -447,6 +472,8 @@ func (s *Server) handlePlaylistImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	resp["incomplete"] = !complete
+	resp["source_track_count"] = src.TrackCount
 	writeJSON(w, http.StatusCreated, resp)
 }
 
@@ -459,7 +486,7 @@ func (s *Server) handlePlaylistSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "not_supported", "local playlist has no source to sync")
 		return
 	}
-	_, tracks, err := s.fetchCollection(r.Context(), p.SourcePlatform, p.SourceID)
+	src, tracks, complete, err := s.fetchCollection(r.Context(), p.SourcePlatform, p.SourceID)
 	if err != nil {
 		writePlatformError(w, err)
 		return
@@ -481,7 +508,9 @@ func (s *Server) handlePlaylistSync(w http.ResponseWriter, r *http.Request) {
 		present[key] = true
 		t, inSource := fresh[key]
 		switch {
-		case it.FromSource && !inSource:
+		case it.FromSource && !inSource && complete:
+			// Only a complete fetch proves a track left the source; a page
+			// that failed must not delete the items it would have listed.
 			remove = append(remove, it.ID)
 		case inSource:
 			u := newItem(p.SourcePlatform, t, true)
@@ -506,7 +535,10 @@ func (s *Server) handlePlaylistSync(w http.ResponseWriter, r *http.Request) {
 	}
 	dto := toPlaylistDTO(updated)
 	s.events.publish("playlist", "playlist.updated", map[string]any{"playlist": dto})
-	writeJSON(w, http.StatusOK, map[string]any{"added": len(add), "removed": len(remove), "playlist": dto})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"added": len(add), "removed": len(remove), "playlist": dto,
+		"incomplete": !complete, "source_track_count": src.TrackCount,
+	})
 }
 
 func (s *Server) handlePlaylistDownload(w http.ResponseWriter, r *http.Request) {

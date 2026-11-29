@@ -296,7 +296,7 @@ func touchPlaylist(tx *gorm.DB, playlistID uint) error {
 
 // LibraryTrackQuery filters and orders ListLibraryTracksFiltered.
 type LibraryTrackQuery struct {
-	Q      string // substring of title, artist, album or album artist
+	Q      string // whitespace-separated terms; each must match title, artist, album or album artist
 	Artist string // exact artist or album artist
 	Album  string // exact album
 	Sort   string // "added" (newest first, default), "title", "artist"
@@ -314,8 +314,8 @@ func (r *Repository) ListLibraryTracksFiltered(ctx context.Context, q LibraryTra
 		q.Offset = 0
 	}
 	base := r.dataDB.WithContext(ctx).Model(&LibraryTrackModel{})
-	if s := strings.TrimSpace(q.Q); s != "" {
-		like := "%" + escapeLike(s) + "%"
+	for _, term := range strings.Fields(q.Q) {
+		like := "%" + escapeLike(term) + "%"
 		base = base.Where("(title LIKE ? ESCAPE '\\' OR artist LIKE ? ESCAPE '\\' OR album LIKE ? ESCAPE '\\' OR album_artist LIKE ? ESCAPE '\\')", like, like, like, like)
 	}
 	if s := strings.TrimSpace(q.Artist); s != "" {
