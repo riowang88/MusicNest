@@ -94,26 +94,20 @@ func (s *Server) handleQuick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	playPath := "/api/play/" + url.PathEscape(platName) + "/" + escapeSegments(trackID)
-	params := url.Values{}
 	// A speaker fetches the URL without our headers or cookies, so it carries
-	// the API key the caller used. Session callers get a key-less URL (their
-	// browser sends the cookie).
-	if p := principalFrom(r.Context()); p != nil && p.Via == viaAPIKey {
-		params.Set("key", requestAPIKey(r, true))
-	}
+	// the API key the caller used (withKey). Session callers get a key-less
+	// URL (their browser sends the cookie).
+	params := url.Values{}
 	if qualityRaw != "" {
 		params.Set("quality", qualityRaw)
 	}
-	if enc := params.Encode(); enc != "" {
-		playPath += "?" + enc
-	}
+	playURL := withKey(r, playPath(platName, trackID), params)
 
 	if strings.EqualFold(q.Get("format"), "json") {
 		out := map[string]any{
 			"platform":   platName,
 			"track_id":   trackID,
-			"url":        absoluteURL(r, playPath),
+			"url":        absoluteURL(r, playURL),
 			"track":      nil,
 			"in_library": false,
 		}
@@ -131,7 +125,7 @@ func (s *Server) handleQuick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, playPath, http.StatusFound)
+	http.Redirect(w, r, playURL, http.StatusFound)
 }
 
 func escapeSegments(id string) string {

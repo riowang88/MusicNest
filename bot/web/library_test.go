@@ -992,3 +992,23 @@ func TestQuickPlayPicksPlayableHitAndLibraryTerms(t *testing.T) {
 		t.Fatalf("AND terms: %s", body)
 	}
 }
+
+func TestClassifyJobError(t *testing.T) {
+	cases := map[string]string{
+		"library: get download info: platform: content unavailable\nkuwo: terminal media error\nkuwo: paid track (audio resolvers failed)": "unavailable",
+		"platform: content unavailable: full audio could not be verified: audio duration 30.000s differs from catalog 200.000s":            "verify_failed",
+		"applemusic: widevine license request failed":                                  "drm",
+		"library: get download info: platform: authentication required":                "auth_required",
+		"kugou: verification required":                                                 "auth_required",
+		"platform: rate limit exceeded":                                                "rate_limited",
+		`Get "https://cdn": dial tcp: lookup cdn: no such host`:                        "network",
+		"download: context deadline exceeded (Client.Timeout exceeded while awaiting)": "network",
+		"kuwo: API returned HTTP 504":                                                  "network",
+		"library: no free path for x":                                                  "other",
+	}
+	for msg, want := range cases {
+		if got := classifyJobError(msg); got != want {
+			t.Errorf("classifyJobError(%q) = %q, want %q", msg, got, want)
+		}
+	}
+}

@@ -216,3 +216,37 @@ func TestQualityAndConcurrencyValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestPlatformEnvOverrides(t *testing.T) {
+	t.Setenv("MUSICBOT_WEBLISTENADDR", ":8080")
+	t.Setenv("MUSICBOT_DEFAULTPLATFORM", "kuwo")
+	t.Setenv("MUSICBOT_SEARCHFALLBACKPLATFORM", " kuwo ")
+	conf, err := Load(writeTempINI(t, "DefaultPlatform = netease\nSearchFallbackPlatform = netease\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := conf.GetString("DefaultPlatform"); got != "kuwo" {
+		t.Errorf("DefaultPlatform = %q, want kuwo", got)
+	}
+	if got := conf.GetString("SearchFallbackPlatform"); got != "kuwo" {
+		t.Errorf("SearchFallbackPlatform = %q, want kuwo", got)
+	}
+	if !IsEnvOverridden("DefaultPlatform") {
+		t.Error("DefaultPlatform should report env-locked")
+	}
+}
+
+func TestPlatformEnvOverrideEmptyIsIgnored(t *testing.T) {
+	t.Setenv("MUSICBOT_WEBLISTENADDR", ":8080")
+	t.Setenv("MUSICBOT_DEFAULTPLATFORM", "")
+	conf, err := Load(writeTempINI(t, "DefaultPlatform = qqmusic\n"))
+	if err != nil {
+		t.Fatalf("empty override must not break validation: %v", err)
+	}
+	if got := conf.GetString("DefaultPlatform"); got != "qqmusic" {
+		t.Errorf("DefaultPlatform = %q, want file value qqmusic", got)
+	}
+	if IsEnvOverridden("DefaultPlatform") {
+		t.Error("ignored empty override must not lock the setting")
+	}
+}

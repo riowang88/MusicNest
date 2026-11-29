@@ -172,6 +172,8 @@ Telegram 是可选的：`BOT_TOKEN` 留空（或保留模板占位值 `YOUR_BOT_
 | `LibraryWriteLRC` | `MUSICBOT_LIBRARYWRITELRC` | `true` | 入库时是否写 `.lrc` 歌词文件 |
 | `LibraryLRCTranslation` | `MUSICBOT_LIBRARYLRCTRANSLATION` | `false` | `.lrc` 是否合并翻译歌词 |
 | `LibraryConcurrency` | `MUSICBOT_LIBRARYCONCURRENCY` | `2` | 入库下载任务并发数，必须大于 0 |
+| `DefaultPlatform` | `MUSICBOT_DEFAULTPLATFORM` | `netease` | 默认搜索/解析平台。网易云未登录时搜索不可用，NAS 部署建议设 `kuwo`；环境变量为空时忽略（不会清空文件值） |
+| `SearchFallbackPlatform` | `MUSICBOT_SEARCHFALLBACKPLATFORM` | `netease` | 默认平台搜不到时的回退平台，同上 |
 
 > 注：旧有配置项仍沿用 `MUSIC163BOT_<KEY>` 环境变量（仅在配置文件未设置该项时生效）。
 

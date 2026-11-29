@@ -255,6 +255,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/events", s.require(levelListener, s.needLibrary(s.handleEvents)))
 
 	mux.HandleFunc("GET /api/library/tracks", s.require(levelListener, s.needLibrary(s.handleLibraryList)))
+	mux.HandleFunc("GET /api/library/artists", s.require(levelListener, s.needLibrary(s.handleLibraryArtists)))
+	mux.HandleFunc("GET /api/library/albums", s.require(levelListener, s.needLibrary(s.handleLibraryAlbums)))
 	mux.HandleFunc("GET /api/library/tracks/{id}", s.require(levelListener, s.needLibrary(s.handleLibraryGet)))
 	mux.HandleFunc("GET /api/library/tracks/{id}/stream", s.require(levelListener, s.needLibrary(s.handleLibraryStream), allowQueryKey))
 	mux.HandleFunc("GET /api/library/tracks/{id}/cover", s.require(levelListener, s.needLibrary(s.handleLibraryCover), allowQueryKey))

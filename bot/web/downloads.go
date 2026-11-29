@@ -34,6 +34,7 @@ type downloadJobDTO struct {
 	LibraryTrackID *uint          `json:"library_track_id"`
 	Path           string         `json:"path,omitempty"`
 	Error          *apiError      `json:"error"`
+	ErrorCode      *string        `json:"error_code"`
 	CreatedAt      *time.Time     `json:"created_at,omitempty"`
 	UpdatedAt      time.Time      `json:"updated_at"`
 }
@@ -65,11 +66,54 @@ func jobError(state, msg string) *apiError {
 		if msg == "" {
 			msg = "download failed"
 		}
-		return &apiError{Code: "download_failed", Message: msg}
+		return &apiError{Code: classifyJobError(msg), Message: msg}
 	case db.DownloadJobCanceled:
 		return &apiError{Code: "canceled", Message: "canceled"}
 	}
 	return nil
+}
+
+// Job failure kinds (DownloadJob.error_code). The library persists only the
+// error text, so the kind is derived from the wrapped platform / pipeline
+// messages; anything unrecognised is "other".
+const (
+	jobErrUnavailable  = "unavailable"   // paid, region-locked, removed or not found
+	jobErrAuthRequired = "auth_required" // platform login / cookie / VIP needed
+	jobErrDRM          = "drm"           // Widevine or decryption failure
+	jobErrRateLimited  = "rate_limited"
+	jobErrNetwork      = "network" // timeouts, connection errors, upstream 5xx
+	jobErrVerifyFailed = "verify_failed"
+	jobErrOther        = "other"
+)
+
+func classifyJobError(msg string) string {
+	m := strings.ToLower(msg)
+	has := func(subs ...string) bool {
+		for _, sub := range subs {
+			if strings.Contains(m, sub) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	// Checked before "unavailable": ErrIncompleteAudio wraps ErrUnavailable.
+	case has("full audio could not be verified"):
+		return jobErrVerifyFailed
+	case has("widevine", "drm", "decrypt", "pssh", "license"):
+		return jobErrDRM
+	case has("authentication required", "verification required", "cookie", "login required", "vip"):
+		return jobErrAuthRequired
+	case has("rate limit", "too many requests", "http 429", "status 429"):
+		return jobErrRateLimited
+	case has("content unavailable", "resource not found", "paid", "付费", "not available", "copyright", "版权"):
+		return jobErrUnavailable
+	case has("timeout", "deadline exceeded", "connection refused", "connection reset", "no such host",
+		"eof", "tls", "broken pipe", "network is unreachable",
+		"http 500", "http 502", "http 503", "http 504", "status 500", "status 502", "status 503", "status 504"):
+		return jobErrNetwork
+	}
+	return jobErrOther
 }
 
 // trackMeta is display metadata for a job whose row does not carry a title
@@ -141,6 +185,10 @@ func (s *Server) jobDTO(ctx context.Context, job *db.DownloadJobModel) downloadJ
 		Error:     jobError(job.State, job.Error),
 		CreatedAt: &created,
 		UpdatedAt: job.UpdatedAt.UTC(),
+	}
+	if out.Error != nil {
+		code := out.Error.Code
+		out.ErrorCode = &code
 	}
 	if job.LibraryTrackID > 0 {
 		id := job.LibraryTrackID

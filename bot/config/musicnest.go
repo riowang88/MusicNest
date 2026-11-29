@@ -34,6 +34,15 @@ var envOverridableKeys = []string{
 	"LibraryWriteLRC",
 	"LibraryLRCTranslation",
 	"LibraryConcurrency",
+	"DefaultPlatform",
+	"SearchFallbackPlatform",
+}
+
+// envSkipEmptyKeys must not be blank (Validate rejects them), so an empty
+// MUSICBOT_* value for them is ignored instead of clearing the file value.
+var envSkipEmptyKeys = map[string]struct{}{
+	"DefaultPlatform":        {},
+	"SearchFallbackPlatform": {},
 }
 
 // validQualityNames mirrors the selectable tiers of platform.ParseQuality.
@@ -56,7 +65,11 @@ func EnvName(key string) string {
 func applyEnvOverrides(v *viper.Viper) {
 	for _, key := range envOverridableKeys {
 		if value, ok := os.LookupEnv(EnvName(key)); ok {
-			v.Set(key, strings.TrimSpace(value))
+			value = strings.TrimSpace(value)
+			if _, skip := envSkipEmptyKeys[key]; skip && value == "" {
+				continue
+			}
+			v.Set(key, value)
 		}
 	}
 }
