@@ -136,6 +136,12 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - 库里已有的歌直接以附件下载（UTF-8 文件名，支持 Range）；专辑 / 歌单可流式打成 zip。
   - 库里没有的歌走同一条管线，写到 CacheDir 的临时区（不入库），再通过一次性短时链接交给浏览器。临时文件下载完或到 TTL 后删除，启动时也会清理。
   - 验证：本地真机下载酷我免费曲，浏览器拿到的文件 sha256 与服务端一致，LibraryDir 不变。
+- **已上线 NAS**（PR [riowang88/MusicNest#4](https://github.com/riowang88/MusicNest/pull/4)，`bdf12c2`）。NAS 实测：
+  - 账号页接口 0.019s / 0.036s（原 10.02s）。
+  - 下载到本地：酷我 80403 `target: browser` → done → `/api/downloads/b_1/file` 200，`Content-Disposition` 带 UTF-8 文件名「陈奕迅 - 十年.mp3」，ffprobe 标签齐全；同一链接再取返回 410；LibraryDir 文件数前后都是 7。
+  - **汽水用真实 cookie 的结果**：抖音两个接口都明确拒绝。profile/self 返回 `HTTP 200 code=8 用户未登录`，account/info 返回 `code=1011 用户不存在`。这次是抖音的明确答复，不是插件解析问题。推测：抖音网页登录态要配合签名参数（a_bogus / msToken）、设备指纹或同一 UA / IP 才认，纯 cookie 不签名的请求被当成未登录。**未解决**，要做就得实现抖音签名，代价高且容易失效。
+  - **汽水已下架**（用户决定）：停用插件，不删代码，方便以后合并上游。仓库的 `config_example.ini` 改为 `[plugins.soda] enabled = false`；NAS 现有的 `data/config.ini` 也改成 false（备份为 `config.ini.bak-soda`），重启后日志显示 `plugin disabled by config plugin=soda`，平台列表和账号页都不再有汽水。要恢复，把 enabled 改回 true 并重启。
+  - YouTube Music 状态检查从 NAS 发出会超过 6s 超时，卡片显示「检查超时」。NAS 宿主机访问 music.youtube.com 本身正常（0.7s），慢的是插件的检查调用，未深究。
 - **顺带修复**：`bot/config` 插件配置的读写竞争。Web 导入会在运行中改配置，而后台状态探测同时在读；现在 `GetPluginConfig` 返回加锁拷贝，`GetPlugin{String,Int,Bool}` 也加了锁，`-race` 通过。
 
 ### 仍未验证 / 待办
