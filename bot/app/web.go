@@ -26,9 +26,16 @@ func (a *App) startWeb(ctx context.Context) error {
 		Platforms:       a.PlatformManager,
 		Version:         version,
 		TelegramEnabled: a.Telegram != nil,
+		Fetcher:         a.fetcher,
 	}
 	if a.DB != nil {
 		opts.Store = a.DB
+		opts.Data = a.DB
+	}
+	// Assign only a non-nil service: a typed nil in the interface would look
+	// enabled to the web layer.
+	if a.Library != nil {
+		opts.Library = a.Library
 	}
 	if a.Logger != nil {
 		opts.Logger = a.Logger

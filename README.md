@@ -1,6 +1,6 @@
 # MusicNest
 
-自托管的多平台音乐库：搜索、下载、刮削与在线播放，可部署在 NAS 上（Web/API 开发中），同时保留 Telegram Bot。
+自托管的多平台音乐库：搜索、下载、刮削与在线播放，可部署在 NAS 上（REST API 已可用，Web UI 开发中），同时保留 Telegram Bot。
 
 > Fork 自 [liuran001/MusicBot-Go](https://github.com/liuran001/MusicBot-Go)。原项目是多平台音乐下载与分享的 Telegram Bot。支持发送链接自动解析或关键词搜索下载歌曲、歌词与专辑封面，具备完整的音质匹配、试听拦截、限流调度与插件化扩展能力。
 
@@ -173,7 +173,7 @@ Telegram 是可选的：`BOT_TOKEN` 留空（或保留模板占位值 `YOUR_BOT_
 | `LibraryLRCTranslation` | `MUSICBOT_LIBRARYLRCTRANSLATION` | `false` | `.lrc` 是否合并翻译歌词 |
 | `LibraryConcurrency` | `MUSICBOT_LIBRARYCONCURRENCY` | `2` | 入库下载任务并发数，必须大于 0 |
 
-> 注：以上是配置层面的准备，Web 服务与音乐库功能将在后续版本提供。旧有配置项仍沿用 `MUSIC163BOT_<KEY>` 环境变量（仅在配置文件未设置该项时生效）。
+> 注：旧有配置项仍沿用 `MUSIC163BOT_<KEY>` 环境变量（仅在配置文件未设置该项时生效）。
 
 > **提示**：
 > - 完整配置字段（并发度、缓存周期、限流阈值、网络代理等）请参阅 `config_example.ini` 中的详细注释。
@@ -181,7 +181,68 @@ Telegram 是可选的：`BOT_TOKEN` 留空（或保留模板占位值 `YOUR_BOT_
 
 ---
 
-### 4. 常用交互命令
+### 4. Web / API
+
+设置 `WebListenAddr`（Docker 里 `MUSICBOT_WEBLISTENADDR=:8080`）后启用。完整接口契约见 [`docs/api.md`](docs/api.md)，下面只讲上手。
+
+#### 登录与权限
+
+两级权限：**listener**（搜索、播放、下载、音乐库、歌单）和 **admin**（另含平台账号、设置、审计日志）。
+
+1. 生成管理员密码哈希（从标准输入读，不进 shell 历史）：
+
+   ```bash
+   ./MusicNest -hash-password
+   ```
+
+   Docker：`docker run --rm -i ghcr.io/riowang88/musicnest -hash-password`（镜像 ENTRYPOINT 就是 `/app/MusicNest`），或对运行中的容器 `docker exec -i musicnest /app/MusicNest -hash-password`。把输出填到 `AdminPasswordHash`（或 `MUSICBOT_ADMINPASSWORDHASH`）。
+2. 可选：`ListenerPassword` 给家人用的听众密码；`ListenerAPIKey` 给音箱、快捷指令、脚本用（建议 32 位以上随机串，例如 `openssl rand -hex 24`）。
+3. 浏览器登录：`POST /api/auth/login {"password": "..."}`，得到 HttpOnly 会话 Cookie 和 `csrf_token`；之后改状态的请求带 `X-CSRF-Token`。
+
+#### API Key 用法
+
+```bash
+curl -H "X-API-Key: $KEY" "http://nas:8080/api/search?q=晴天&platform=kuwo"
+curl -X POST -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
+  -d '{"query":"https://www.kuwo.cn/play_detail/24610258","quality":"high"}' http://nas:8080/api/downloads
+curl -N -H "X-API-Key: $KEY" http://nas:8080/api/events     # SSE，下载进度实时推送
+```
+
+- 也可用 `Authorization: Bearer $KEY`。API Key **永远只有 listener 权限**，访问 `/api/admin/*` 返回 403。
+- 播放类地址（`/api/play/...`、`/api/quick`、`/api/library/tracks/{id}/stream|cover`）还接受 `?key=$KEY`，因为 `<audio>`、音箱无法加请求头。key 会出现在访问日志和音箱的请求里，只在局域网用；放到公网时务必走 HTTPS 反代并换一个只给音箱用的 key。
+- 反代（nginx、群晖反代）后面使用 SSE 时，服务端已发 `X-Accel-Buffering: no`；若仍有延迟，在反代里关闭响应缓冲并把读超时调到 60 秒以上（服务端每 25 秒发一次心跳）。
+
+#### 音乐库与歌单
+
+- 下载落到 `LibraryDir/<专辑艺人>/<专辑>/NN 标题.ext`，带 `cover.jpg` 和 `.lrc`；`/api/library/tracks` 列出、`/stream` 支持拖动（Range）。
+- `/api/play/{platform}/{id}` 对已入库的歌直接放本地文件，否则在线播放（直链 302 或 NAS 代理）。
+- 歌单：`POST /api/playlists/import {"url": "歌单或专辑链接"}` 导入 → `POST /api/playlists/{id}/download` 整单下载 → `POST /api/playlists/{id}/export` 写出 `LibraryDir/Playlists/<歌单名>.m3u8`（路径相对歌单文件，如 `../艺人/专辑/01 标题.mp3`，Navidrome 等可直接识别）。导入拉不全时响应里 `incomplete: true`，此时同步（sync）不会删除条目。
+
+#### 小爱音箱 / 快捷指令：`/api/quick`
+
+```
+http://nas:8080/api/quick?q=十年%20陈奕迅&key=$KEY              # 302 到可直接播放的音频地址
+http://nas:8080/api/quick?q=十年%20陈奕迅&format=json&key=$KEY  # 返回 {"url": "...", "track": ...}
+http://nas:8080/api/quick?q=十年%20陈奕迅&action=download&key=$KEY  # 加入下载队列
+```
+
+`action=play` 的取歌顺序：音乐库里标题/艺人都命中的曲目（瞬时）→ 平台解析结果 → 若该结果不能在线播放（付费、下架、DRM），换第一个真能拿到播放地址的搜索结果。可加 `platform=kuwo` 限定平台、`quality=` 指定音质。
+
+**已验证**（2026-11-29，本机无 `BOT_TOKEN` 实跑）：
+
+- `curl -L` 跟随 `/api/quick` 的 302 不带任何请求头即可拉到音频：库内曲目走本地文件（`206 audio/mpeg`），未入库曲目走 NAS 代理（酷我）。
+- 在线关键词取歌实测 9–22 秒（要逐个确认搜索结果能否播放；周杰伦这类全平台付费的歌会落到翻唱版）；库内命中不到 1 秒。所以**常听的歌先下载入库**，音箱体验最好。
+
+**未验证**（没有小爱设备和 xiaomusic 实例，以下是对接思路，不是实测结论）：
+
+- 推荐与 [xiaomusic](https://github.com/hanxi/xiaomusic) 共用音乐目录：把同一个宿主机目录同时挂到 MusicNest 的 `/music` 和 xiaomusic 的 `/app/music`（xiaomusic README 给出的容器内路径），xiaomusic 扫描本地文件即可点播已下载的歌。是否自动重新扫描新文件，其文档未写明，可能需要在 xiaomusic 里手动刷新。
+- xiaomusic 的歌单是"网络歌单" JSON（`[{"name": ..., "musics": [{"name": ..., "url": ...}]}]`），文档未提到读取 `.m3u8`；理论上可把 `/api/quick?...&key=` 或 `/api/library/tracks/{id}/stream?key=` 当作 `url` 填进去，未实测。
+- xiaomusic 仓库已于 2026-06 归档、不再维护，接入前请自行评估。
+- 苹果快捷指令：用"获取 URL 内容"请求 `format=json` 拿到 `url` 再播放，或直接把 302 地址交给播放动作；同样未在真机上验证。
+
+---
+
+### 5. 常用交互命令
 
 **通用命令**：
 - `/music <链接/关键词>`：下载单曲或指定搜索词音乐（直接发送平台链接亦可自动解析）。

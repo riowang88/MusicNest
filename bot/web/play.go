@@ -32,7 +32,9 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 	}
 	extra := map[string]any{"platform": platName, "track_id": trackID}
 
-	// TODO(3b): serve the library copy when this track is already downloaded.
+	if s.serveLibraryHit(w, r, platName, trackID) {
+		return
+	}
 
 	if _, drm := drmPlatforms[platName]; drm {
 		writeErrorWith(w, http.StatusConflict, "drm_download_required",
@@ -53,7 +55,7 @@ func (s *Server) handlePlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	info, err := s.fetcher.DownloadInfo(r.Context(), s.opts.Platforms, platName, trackID, quality)
+	info, err := s.getFetcher().DownloadInfo(r.Context(), s.opts.Platforms, platName, trackID, quality)
 	if err != nil {
 		status, code := platformErrorStatus(err)
 		writeErrorWith(w, status, code, err.Error(), extra)
