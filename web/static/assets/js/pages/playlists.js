@@ -6,6 +6,7 @@ import { on, platformName, platformInfo } from '../store.js';
 import { navigate } from '../router.js';
 import * as P from '../player.js';
 import { onlineTrackRow, downloadQuality, pageError, errorNotice } from './common.js';
+import { chooseTarget, saveUrl } from '../download.js';
 
 export function playlistsPage(main) {
   const body = h('section');
@@ -96,6 +97,7 @@ export function playlistDetailPage(main, { params }) {
       if (!t.title) t.title = `${platformName(it.platform)} ${it.track_id}`;
       if (it.library_track_id) t.cover_url = `/api/library/tracks/${it.library_track_id}/cover`;
       const row = onlineTrackRow(t, {
+        libraryTrackId: it.library_track_id || null,
         extraTags: it.library_track_id ? h('span.tag.good', '已下载') : null,
         actions: [
           iconButton('down', '下移', () => move(i, 1)),
@@ -112,7 +114,6 @@ export function playlistDetailPage(main, { params }) {
       }));
       // "加入歌单" is redundant inside a playlist.
       [...row.querySelectorAll('.actions .btn')].find((b) => b.textContent === '加入歌单')?.remove();
-      if (it.library_track_id) [...row.querySelectorAll('.actions .btn')].find((b) => b.textContent === '下载')?.remove();
       return row;
     });
     clear(main,
@@ -128,7 +129,7 @@ export function playlistDetailPage(main, { params }) {
           pl.description ? h('p.muted.clamp', { style: { margin: '6px 0 0', maxWidth: '760px' }, title: pl.description }, pl.description) : null),
         h('div.row',
           h('button.btn.primary', { type: 'button', disabled: !items.length, onClick: () => P.playList(queueItems(), 0) }, icon('play', 16), '播放'),
-          h('button.btn.acc', { type: 'button', disabled: !items.length, onClick: downloadAll }, icon('download', 16), `整单下载（${QUALITY_LABEL[downloadQuality()]}）`),
+          h('button.btn.acc', { type: 'button', disabled: !items.length, dataset: { act: 'download-all' }, onClick: downloadAll }, icon('download', 16), `整单下载（${QUALITY_LABEL[downloadQuality()]}）`),
           pl.source ? h('button.btn', { type: 'button', onClick: sync }, icon('sync', 16), '同步') : null,
           h('button.btn', { type: 'button', onClick: exportM3U }, '导出 m3u8'),
           h('button.btn', { type: 'button', onClick: rename }, '重命名'),
@@ -141,8 +142,22 @@ export function playlistDetailPage(main, { params }) {
     catch (err) { toast(errorText(err), 'err'); return null; }
   }
 
-  const downloadAll = () => act(() => post(`/playlists/${id}/download`, { quality: downloadQuality() }),
-    (r) => `已加入下载 ${(r?.jobs || []).length} 首，跳过 ${r?.skipped ?? 0} 首（已在库）${r?.failed?.length ? `，${r.failed.length} 首建任务失败` : ''}`);
+  async function downloadAll() {
+    const have = pl.downloaded_count ?? items.filter((it) => it.library_track_id).length;
+    const total = pl.item_count ?? items.length;
+    const target = await chooseTarget(pl.name, {
+      libraryHint: `把未下载的 ${Math.max(0, total - have)} 首加入 NAS 下载队列`,
+      browserHint: have ? `已在音乐库的 ${have} 首打包成 zip 保存到本设备` : '需先下载到 NAS（还没有已下载的曲目）',
+    });
+    if (target === 'library') {
+      await act(() => post(`/playlists/${id}/download`, { quality: downloadQuality() }),
+        (r) => `已加入下载 ${(r?.jobs || []).length} 首，跳过 ${r?.skipped ?? 0} 首（已在库）${r?.failed?.length ? `，${r.failed.length} 首建任务失败` : ''}`);
+    } else if (target === 'browser') {
+      if (!have) { toast('歌单里还没有已下载到 NAS 的曲目；先选「下载到 NAS 音乐库」', 'err'); return; }
+      saveUrl(`/api/playlists/${encodeURIComponent(id)}/zip`);
+      toast(`开始打包下载 ${have} 首${total > have ? `（另有 ${total - have} 首未下载到 NAS，不在 zip 里）` : ''}`, '', 6000);
+    }
+  }
   const sync = () => act(() => post(`/playlists/${id}/sync`), (r) => `同步完成：新增 ${r?.added ?? 0}，移除 ${r?.removed ?? 0}${r?.incomplete ? '（平台未返回完整列表，未删除条目）' : ''}`);
   const exportM3U = () => act(() => post(`/playlists/${id}/export`), (r) => `已导出 ${r?.path}：${r?.entries ?? 0} 首，缺 ${r?.missing ?? 0} 首未下载`);
   const removeItem = (it) => act(() => del(`/playlists/${id}/items/${it.id}`), '已移除');

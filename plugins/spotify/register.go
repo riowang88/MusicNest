@@ -84,6 +84,7 @@ func buildContribution(cfg *config.Config, logger *logpkg.Logger) (*platformplug
 	})
 	client.WithWebAuthProvider(nativeClient.WebAuth)
 	plat.WithNativeSource(newNativeSource(nativeClient))
+	plat.WithPersist(func(pairs map[string]string) error { return cfg.PersistPluginConfig(platformName, pairs) })
 
 	return &platformplugins.Contribution{Platform: plat}, nil
 }

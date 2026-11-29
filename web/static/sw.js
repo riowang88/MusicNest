@@ -19,6 +19,7 @@ const SHELL = [
   ASSET_PREFIX + 'js/lrc.js',
   ASSET_PREFIX + 'js/player.js',
   ASSET_PREFIX + 'js/playerbar.js',
+  ASSET_PREFIX + 'js/download.js',
   ASSET_PREFIX + 'js/pages/login.js',
   ASSET_PREFIX + 'js/pages/search.js',
   ASSET_PREFIX + 'js/pages/library.js',

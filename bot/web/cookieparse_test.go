@@ -215,3 +215,73 @@ func TestCookieParseEndpointAndSmartImport(t *testing.T) {
 		t.Fatalf("no cookie guide: %s", body)
 	}
 }
+
+func TestCookieParserSodaWrongDomain(t *testing.T) {
+	partner := []sampleCookie{{"sessionid", "PARTNERSESSIONVALUE", ".qishui.com"}, {"sid_tt", "PARTNERSIDVALUE", ".qishui.com"}, {"passport_csrf_token", "CSRFVALUE", ".qishui.com"}}
+	for label, text := range map[string]string{
+		"json":     renderJSON(partner),
+		"netscape": renderNetscape(partner),
+		"curl":     renderCurl("partner.qishui.com", partner),
+	} {
+		a := analyzeCookieInput("soda", text)
+		if a.OK || len(a.Missing) == 0 || len(a.Warnings) == 0 || !strings.Contains(a.Warnings[0], "www.douyin.com") || !slices.Contains(a.IgnoredDomains, "qishui.com") && !slices.Contains(a.IgnoredDomains, "partner.qishui.com") {
+			t.Fatalf("%s: partner cookies not rejected with a hint: %+v", label, a)
+		}
+		if b, _ := json.Marshal(a); strings.Contains(string(b), "VALUE") {
+			t.Fatalf("%s: analysis leaks a value: %s", label, b)
+		}
+	}
+	// douyin.com cookies plus stray qishui.com ones: accepted, with a warning.
+	mixed := append([]sampleCookie{{"sessionid", "DOUYINSESSION", ".douyin.com"}}, partner...)
+	a := analyzeCookieInput("soda", renderJSON(mixed))
+	if !a.OK || len(a.Warnings) != 1 || strings.Contains(a.normalized, "PARTNER") || !strings.Contains(a.normalized, "sessionid=DOUYINSESSION") {
+		t.Fatalf("mixed: %+v %q", a, a.normalized)
+	}
+	// cURL from www.douyin.com is clean.
+	a = analyzeCookieInput("soda", renderCurl("www.douyin.com", []sampleCookie{{"sessionid", "DOUYINSESSION", ""}, {"ttwid", "TTWID", ""}}))
+	if !a.OK || len(a.Warnings) != 0 {
+		t.Fatalf("www.douyin.com curl: %+v", a)
+	}
+	// music.douyin.com is the partner back office: accepted (same cookie
+	// domain) but warned.
+	a = analyzeCookieInput("soda", renderCurl("music.douyin.com", []sampleCookie{{"sessionid", "DOUYINSESSION", ""}}))
+	if !a.OK || len(a.Warnings) != 1 || !strings.Contains(a.Warnings[0], "合作平台") {
+		t.Fatalf("music.douyin.com curl: %+v", a)
+	}
+}
+
+func TestSmartImportYouTubeMusicAndSpotify(t *testing.T) {
+	h := newHarness(t)
+	ytm := &fakeAccountPlatform{fakePlatform: &fakePlatform{name: "youtubemusic"}, cfg: h.cfg}
+	sp := &fakeAccountPlatform{fakePlatform: &fakePlatform{name: "spotify"}, cfg: h.cfg}
+	h.cfg.mu.Lock()
+	h.cfg.plugins["youtubemusic"] = config.PluginConfig{}
+	h.cfg.plugins["spotify"] = config.PluginConfig{}
+	h.cfg.mu.Unlock()
+	h.srv.opts.Platforms.(*platform.DefaultManager).Register(ytm)
+	h.srv.opts.Platforms.(*platform.DefaultManager).Register(sp)
+	admin := h.login(testAdminPassword)
+	hdr := map[string]string{csrfHeader: admin.csrf}
+
+	// Cookie-Editor export from music.youtube.com, with a google.com cookie mixed in.
+	export := renderJSON([]sampleCookie{{"SID", "SIDVALUE", ".youtube.com"}, {"SAPISID", "SAPISIDVALUE", ".youtube.com"}, {"LOGIN_INFO", "LIVALUE", ".youtube.com"}, {"NID", "GOOGLEVALUE", ".google.com"}})
+	body := expectStatus(t, h.do("POST", "/api/admin/accounts/youtubemusic/cookie", map[string]string{"cookie": export}, hdr, admin), http.StatusOK, "")
+	if ytm.imported != "SID=SIDVALUE; SAPISID=SAPISIDVALUE; LOGIN_INFO=LIVALUE" || strings.Contains(body, "VALUE") {
+		t.Fatalf("ytm plugin got %q; body %s", ytm.imported, body)
+	}
+	// Missing SAPISID is refused with the name.
+	body = expectStatus(t, h.do("POST", "/api/admin/accounts/youtubemusic/cookie", map[string]string{"cookie": "SID=x"}, hdr, admin), http.StatusBadRequest, "bad_request")
+	if !strings.Contains(body, "SAPISID") {
+		t.Fatalf("missing names not reported: %s", body)
+	}
+	// Spotify gets only the sp_dc value, from a cURL or a bare value.
+	curl := renderCurl("open.spotify.com", []sampleCookie{{"sp_t", "SPT", ""}, {"sp_dc", "AQSPDC0123456789", ""}})
+	expectStatus(t, h.do("POST", "/api/admin/accounts/spotify/cookie", map[string]string{"cookie": curl}, hdr, admin), http.StatusOK, "")
+	if sp.imported != "AQSPDC0123456789" {
+		t.Fatalf("spotify plugin got %q", sp.imported)
+	}
+	expectStatus(t, h.do("POST", "/api/admin/accounts/spotify/cookie", map[string]string{"cookie": "AQBAREVALUE987654"}, hdr, admin), http.StatusOK, "")
+	if sp.imported != "AQBAREVALUE987654" {
+		t.Fatalf("spotify bare value: %q", sp.imported)
+	}
+}

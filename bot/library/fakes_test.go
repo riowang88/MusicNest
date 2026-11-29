@@ -128,7 +128,7 @@ type fakePrepare struct {
 }
 
 func (f *fakePrepare) fn(dir string) prepareFunc {
-	return func(ctx context.Context, plat platform.Platform, track *platform.Track, trackID string, info *platform.DownloadInfo, songInfo *botpkg.SongInfo, progress pipeline.ProgressFunc, hook func(*platform.Track, *id3.TagData)) (string, []string, error) {
+	return func(ctx context.Context, cacheDir string, plat platform.Platform, track *platform.Track, trackID string, info *platform.DownloadInfo, songInfo *botpkg.SongInfo, progress pipeline.ProgressFunc, hook func(*platform.Track, *id3.TagData)) (string, []string, error) {
 		f.mu.Lock()
 		f.calls++
 		block, ferr, total, steps := f.block, f.err, f.total, f.steps
@@ -158,7 +158,10 @@ func (f *fakePrepare) fn(dir string) prepareFunc {
 		f.mu.Lock()
 		f.tags = *tags
 		f.mu.Unlock()
-		path := filepath.Join(dir, time.Now().Format("150405.000000000")+"."+info.Format)
+		if cacheDir == "" {
+			cacheDir = dir
+		}
+		path := filepath.Join(cacheDir, time.Now().Format("150405.000000000")+"."+info.Format)
 		if err := os.WriteFile(path, []byte("audio:"+info.Quality.String()), 0o644); err != nil {
 			return "", nil, err
 		}

@@ -13,6 +13,16 @@ import (
 type SpotifyPlatform struct {
 	client *Client
 	native directAudioSource
+	// persist writes plugin config keys (sp_dc) back to the config file.
+	persist func(map[string]string) error
+}
+
+// WithPersist sets how imported credentials are saved. Returns the platform.
+func (p *SpotifyPlatform) WithPersist(fn func(map[string]string) error) *SpotifyPlatform {
+	if p != nil {
+		p.persist = fn
+	}
+	return p
 }
 
 // NewPlatform builds a Spotify platform. The native audio source is attached

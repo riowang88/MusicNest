@@ -330,6 +330,10 @@ h2.sub { margin: 0; font-size: 26px; font-weight: 700; }
 .opt { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 54px; padding: 0 18px; border-radius: var(--r-option); border: 1px solid var(--line); background: var(--surface); cursor: pointer; text-align: left; color: inherit; font-size: 16px; }
 .opt:hover { background: var(--surface-strong); }
 .opt.cur { color: var(--accent); }
+.opt.opt-stack { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; padding: 10px 18px; }
+.opt.opt-stack .muted { font-size: 14px; }
+.dl-remember { display: flex; align-items: center; gap: 8px; font-size: 14px; margin-top: 10px; cursor: pointer; }
+.dl-remember input { flex: none; width: 18px; height: 18px; margin: 0; }
 .modal .foot { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 
 .sheet {
@@ -475,3 +479,39 @@ h2.sub { margin: 0; font-size: 26px; font-weight: 700; }
 .cookie-input { min-height: 120px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
 .cookie-result { display: flex; flex-direction: column; gap: 6px; font-size: 14px; min-height: 1.4em; word-break: break-word; }
 .cookie-result:empty { display: none; }
+
+/* Account cards (admin › 平台账号): pill + 3 short lines; the rest folds
+   into 详情. */
+.acc-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.acc-name { font-size: 18px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill { flex: none; display: inline-flex; align-items: center; height: 26px; padding: 0 11px; border-radius: 13px; font-size: 13px; font-weight: 700; border: 1px solid currentColor; }
+.pill-logged_in { color: var(--good); }
+.pill-expired, .pill-error { color: var(--warn); }
+.pill-logged_out, .pill-unsupported { color: var(--muted); }
+.pill-logged_in::before { content: '●'; font-size: 9px; margin-right: 6px; }
+.acc-line { font-size: 15px; line-height: 1.45; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-account { font-weight: 600; }
+.acc-tier { color: var(--accent); font-size: 14px; }
+.acc-health { font-size: 14px; color: var(--muted); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.acc-health.health-expired, .acc-health.health-error { color: var(--warn); }
+.acc-msg { font-size: 14px; line-height: 1.5; word-break: break-word; }
+.acc-msg:empty { display: none; }
+.acc-details { font-size: 13px; }
+.acc-details > summary { cursor: pointer; color: var(--muted); font-weight: 600; list-style: none; display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; }
+.acc-details > summary::-webkit-details-marker { display: none; }
+.acc-details > summary::before { content: '▸'; transition: transform var(--t-in, .15s); }
+.acc-details[open] > summary::before { transform: rotate(90deg); }
+.acc-details[open] { display: flex; flex-direction: column; gap: 8px; }
+.acc-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; margin: 0; }
+.acc-kv dt { color: var(--muted); }
+.acc-kv dd { margin: 0; word-break: break-all; }
+.acc-kv .acc-kv-full { grid-column: 1 / -1; color: var(--muted); }
+.acc-err { line-height: 1.5; word-break: break-word; }
+.acc-creds .mono { font-size: 12px; word-break: break-all; margin-top: 2px; }
+.pill-loading { color: var(--muted); border-style: dashed; }
+.pill-timeout, .pill-unverified { color: var(--warn); }
+.acc-health.health-timeout, .acc-health.health-unverified { color: var(--warn); }
+.acc-checked { font-size: 12px; color: var(--muted); }
+.card.acc-refreshing .pill { animation: acc-pulse 1.2s ease-in-out infinite; }
+@keyframes acc-pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .card.acc-refreshing .pill { animation: none; } }

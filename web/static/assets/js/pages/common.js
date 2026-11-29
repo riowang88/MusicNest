@@ -2,22 +2,15 @@
 
 import { h, clear, icon, iconButton, cover, fmtMs, toast, modal, artistNames, QUALITY_LABEL } from '../ui.js';
 import { get, post, errorText } from '../api.js';
-import { platformName, platformInfo, on, prefs } from '../store.js';
+import { platformName, platformInfo, on } from '../store.js';
 import * as P from '../player.js';
+import { downloadQuality, downloadOnline } from '../download.js';
 
-export function downloadQuality() {
-  return prefs.get('dlQuality', 'lossless');
-}
+export { downloadQuality };
 
-export async function downloadTrack(platform, trackId, title, quality = downloadQuality()) {
-  try {
-    const job = await post('/downloads', { platform, track_id: trackId, quality });
-    toast(job?.status === 'skipped' ? `音乐库已有：${title}` : `已加入下载（${QUALITY_LABEL[quality] || quality}）：${title}`);
-    return job;
-  } catch (err) {
-    toast(`下载失败：${errorText(err)}`, 'err');
-    return null;
-  }
+/** Download with the target choice (NAS library or this device). */
+export function downloadTrack(platform, trackId, title, opts = {}) {
+  return downloadOnline(platform, trackId, title, opts);
 }
 
 /** Track row for an API Track (online). opts.list = all tracks in this list (for "play from here"). */
@@ -44,7 +37,7 @@ export function onlineTrackRow(track, opts = {}) {
           P.playNow(item);
         }
       }),
-      h('button.btn.acc', { type: 'button', onClick: () => downloadTrack(track.platform, track.id, track.title) }, '下载'),
+      h('button.btn.acc', { type: 'button', dataset: { act: 'download' }, onClick: () => downloadTrack(track.platform, track.id, track.title, { libraryTrackId: opts.libraryTrackId }) }, '下载'),
       h('button.btn', { type: 'button', onClick: () => addToPlaylistDialog([{ platform: track.platform, track_id: String(track.id) }], track.title) }, '加入歌单'),
       iconButton('queue', `稍后播放 ${track.title}`, () => {
         if (drm) { toast('该平台需先下载再播放', 'err'); return; }

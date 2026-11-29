@@ -37,8 +37,9 @@ func TestAccountStatusPublicPreviewDoesNotConfirmCookie(t *testing.T) {
 	if status.LoggedIn {
 		t.Fatalf("AccountStatus() LoggedIn = true for public preview: %+v", status)
 	}
-	if !strings.Contains(status.Summary, "登录态未确认") || !strings.Contains(status.Summary, "公开试听") {
-		t.Fatalf("AccountStatus() summary = %q, want public-content warning", status.Summary)
+	// Empty probe answers: the cookie can be neither confirmed nor refuted.
+	if !strings.Contains(status.Summary, "无法验证登录") || !strings.Contains(status.Summary, "profile/self") {
+		t.Fatalf("AccountStatus() summary = %q, want an explicit cannot-verify message", status.Summary)
 	}
 
 	checked, err := platform.CheckCookie(context.Background())
