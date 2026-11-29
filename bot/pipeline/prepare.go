@@ -33,6 +33,10 @@ type Preparer struct {
 	// CacheDir is where working files and the final per-track directory are
 	// created.
 	CacheDir string
+	// TagHook, when set, may amend the tag data right before it is embedded
+	// (after the platform tag provider or the fallback builder produced it).
+	// Front ends that leave it nil get the tags unchanged.
+	TagHook func(track *platform.Track, data *id3.TagData)
 }
 
 // Prepare runs download -> container normalisation -> cover -> tags ->
@@ -336,6 +340,9 @@ func (p *Preparer) embedTrackTags(ctx context.Context, plat platform.Platform, t
 	}
 	if tagData == nil {
 		return
+	}
+	if p.TagHook != nil {
+		p.TagHook(track, tagData)
 	}
 	if err := p.Tags.EmbedTags(filePath, tagData, embedPicPath); err != nil && p.Logger != nil {
 		errText := strings.ToLower(strings.TrimSpace(err.Error()))
