@@ -136,6 +136,9 @@ func NewSQLiteRepository(cacheDSN, dataDSN string, gormLogger logger.Interface, 
 	if err := migrateWebModels(dataDB); err != nil {
 		return nil, err
 	}
+	if err := migratePlaylistTables(dataDB); err != nil {
+		return nil, err
+	}
 
 	if err := migrateSettingsAutoLinkDetect(dataDB); err != nil {
 		return nil, err

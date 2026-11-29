@@ -263,7 +263,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"platform": platName, "track_id": trackID, "track": nil}
-	if track, err := s.fetcher.Track(r.Context(), s.opts.Platforms, platName, trackID); err == nil && track != nil {
+	if track, err := s.getFetcher().Track(r.Context(), s.opts.Platforms, platName, trackID); err == nil && track != nil {
 		out["track"] = toTrackDTO(track, platName)
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -280,7 +280,7 @@ func (s *Server) handleTrack(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "track id is required")
 		return
 	}
-	track, err := s.fetcher.Track(r.Context(), s.opts.Platforms, platName, id)
+	track, err := s.getFetcher().Track(r.Context(), s.opts.Platforms, platName, id)
 	if err != nil {
 		writePlatformError(w, err)
 		return

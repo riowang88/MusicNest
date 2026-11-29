@@ -17,6 +17,7 @@ import (
 	"github.com/liuran001/MusicBot-Go/bot/id3"
 	"github.com/liuran001/MusicBot-Go/bot/library"
 	logpkg "github.com/liuran001/MusicBot-Go/bot/logger"
+	"github.com/liuran001/MusicBot-Go/bot/pipeline"
 	"github.com/liuran001/MusicBot-Go/bot/platform"
 	platformplugins "github.com/liuran001/MusicBot-Go/bot/platform/plugins"
 	"github.com/liuran001/MusicBot-Go/bot/recognize"
@@ -55,7 +56,10 @@ type App struct {
 	downloadService *download.DownloadService
 	id3Service      *id3.ID3Service
 	Library         *library.Service
-	web                      *web.Server
+	// fetcher dedupes track / download-info lookups across library and web;
+	// Telegram's handler instance replaces it once Telegram starts.
+	fetcher *pipeline.Fetcher
+	web     *web.Server
 }
 
 func registerContribution(

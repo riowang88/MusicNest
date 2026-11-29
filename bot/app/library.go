@@ -8,6 +8,7 @@ import (
 	"github.com/liuran001/MusicBot-Go/bot/download"
 	"github.com/liuran001/MusicBot-Go/bot/id3"
 	"github.com/liuran001/MusicBot-Go/bot/library"
+	"github.com/liuran001/MusicBot-Go/bot/pipeline"
 	"github.com/liuran001/MusicBot-Go/bot/telegram/handler"
 )
 
@@ -28,6 +29,9 @@ func (a *App) initMediaServices() {
 	}
 	if a.id3Service == nil {
 		a.id3Service = id3.NewID3Service(a.Logger)
+	}
+	if a.fetcher == nil {
+		a.fetcher = &pipeline.Fetcher{}
 	}
 }
 
@@ -52,6 +56,7 @@ func (a *App) startLibrary(ctx context.Context) {
 		Download:       a.downloadService,
 		Tags:           a.id3Service,
 		TagProviders:   func() map[string]id3.ID3TagProvider { return a.TagProviders },
+		Fetcher:        a.fetcher,
 		Logger:         a.Logger,
 	})
 	if err != nil {
@@ -69,11 +74,21 @@ func (a *App) startLibrary(ctx context.Context) {
 	}
 }
 
-// shareLibraryFetcher lets Telegram and the library collapse identical
-// in-flight track / download-info lookups into one request.
+// shareLibraryFetcher lets Telegram, the library and the Web API collapse
+// identical in-flight track / download-info lookups into one request. Before
+// Telegram starts (and in Web-only mode) library and web already share
+// a.fetcher; this swaps both to the Telegram handler's instance.
 func (a *App) shareLibraryFetcher(h *handler.MusicHandler) {
-	if a.Library != nil && h != nil {
-		a.Library.SetFetcher(h.SharedFetcher())
+	if h == nil {
+		return
+	}
+	shared := h.SharedFetcher()
+	a.fetcher = shared
+	if a.Library != nil {
+		a.Library.SetFetcher(shared)
+	}
+	if a.web != nil {
+		a.web.SetFetcher(shared)
 	}
 }
 

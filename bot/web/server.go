@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/liuran001/MusicBot-Go/bot/config"
@@ -50,8 +51,16 @@ type Options struct {
 	Platforms platform.Manager
 	Store     Store
 	Logger    Logger
-	// Fetcher dedupes track / download-info lookups. Nil creates a private one.
+	// Fetcher dedupes track / download-info lookups. Nil creates a private one;
+	// SetFetcher can swap in a shared instance later.
 	Fetcher *pipeline.Fetcher
+	// Library is the music library service (*library.Service). Nil disables
+	// the download, event, library and playlist endpoints (503
+	// library_disabled) and the library hit in /api/play.
+	Library Library
+	// Data persists library rows and playlists. *db.Repository implements it.
+	// Required whenever Library is set.
+	Data DataStore
 	// Version is reported by /api/health.
 	Version string
 	// TelegramEnabled is reported by /api/health and settings.
@@ -70,10 +79,16 @@ type Options struct {
 // Server is the MusicNest HTTP API.
 type Server struct {
 	opts    Options
-	fetcher *pipeline.Fetcher
-	client  *http.Client
-	limiter *loginLimiter
-	handler http.Handler
+	fetcher atomic.Pointer[pipeline.Fetcher]
+	events  *eventHub
+	closing chan struct{}
+	closeMu sync.Once
+
+	trackMetaMu sync.Mutex
+	trackMeta   map[string]trackMeta
+	client      *http.Client
+	limiter     *loginLimiter
+	handler     http.Handler
 
 	secretsMu   sync.Mutex
 	seenSecrets map[string]map[string]struct{}
@@ -102,13 +117,38 @@ func New(opts Options) *Server {
 		client = &http.Client{Transport: transport}
 	}
 	s := &Server{
-		opts:    opts,
-		fetcher: opts.Fetcher,
-		client:  client,
-		limiter: newLoginLimiter(5, 15*time.Minute, opts.Now),
+		opts:      opts,
+		client:    client,
+		limiter:   newLoginLimiter(5, 15*time.Minute, opts.Now),
+		closing:   make(chan struct{}),
+		trackMeta: make(map[string]trackMeta),
+	}
+	s.fetcher.Store(opts.Fetcher)
+	s.events = newEventHub(s)
+	if s.libraryEnabled() {
+		s.events.start()
 	}
 	s.handler = s.routes()
 	return s
+}
+
+// SetFetcher swaps the lookup deduplicator, e.g. to share the Telegram
+// handler's instance. Nil is ignored.
+func (s *Server) SetFetcher(f *pipeline.Fetcher) {
+	if f != nil {
+		s.fetcher.Store(f)
+	}
+}
+
+func (s *Server) getFetcher() *pipeline.Fetcher { return s.fetcher.Load() }
+
+// Close ends long-lived responses (SSE streams) and the event fan-out. It is
+// called by Shutdown; tests using Handler directly call it themselves.
+func (s *Server) Close() {
+	if s == nil {
+		return
+	}
+	s.closeMu.Do(func() { close(s.closing) })
 }
 
 // Handler returns the root handler (useful for httptest).
@@ -156,6 +196,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s == nil {
 		return nil
 	}
+	// SSE handlers never go idle on their own; end them first so
+	// http.Server.Shutdown does not wait for its deadline.
+	s.Close()
 	s.mu.Lock()
 	srv, cancel := s.server, s.stopJanitor
 	s.server, s.stopJanitor = nil, nil
@@ -200,6 +243,36 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/resolve", s.require(levelListener, s.handleResolve))
 	mux.HandleFunc("GET /api/tracks/{platform}/{id...}", s.require(levelListener, s.handleTrack))
 	mux.HandleFunc("GET /api/play/{platform}/{id...}", s.require(levelListener, s.handlePlay, allowQueryKey))
+	mux.HandleFunc("GET /api/lyrics/{platform}/{id...}", s.require(levelListener, s.handleOnlineLyrics))
+	mux.HandleFunc("GET /api/quick", s.require(levelListener, s.handleQuick, allowQueryKey))
+
+	mux.HandleFunc("POST /api/downloads", s.require(levelListener, s.needLibrary(s.handleDownloadCreate)))
+	mux.HandleFunc("GET /api/downloads", s.require(levelListener, s.needLibrary(s.handleDownloadList)))
+	mux.HandleFunc("GET /api/downloads/{id}", s.require(levelListener, s.needLibrary(s.handleDownloadGet)))
+	mux.HandleFunc("DELETE /api/downloads/{id}", s.require(levelListener, s.needLibrary(s.handleDownloadDelete)))
+	mux.HandleFunc("POST /api/downloads/{id}/retry", s.require(levelListener, s.needLibrary(s.handleDownloadRetry)))
+	mux.HandleFunc("GET /api/events", s.require(levelListener, s.needLibrary(s.handleEvents)))
+
+	mux.HandleFunc("GET /api/library/tracks", s.require(levelListener, s.needLibrary(s.handleLibraryList)))
+	mux.HandleFunc("GET /api/library/tracks/{id}", s.require(levelListener, s.needLibrary(s.handleLibraryGet)))
+	mux.HandleFunc("GET /api/library/tracks/{id}/stream", s.require(levelListener, s.needLibrary(s.handleLibraryStream), allowQueryKey))
+	mux.HandleFunc("GET /api/library/tracks/{id}/cover", s.require(levelListener, s.needLibrary(s.handleLibraryCover), allowQueryKey))
+	mux.HandleFunc("GET /api/library/tracks/{id}/lyrics", s.require(levelListener, s.needLibrary(s.handleLibraryLyrics)))
+	mux.HandleFunc("DELETE /api/library/tracks/{id}", s.require(levelAdmin, s.needLibrary(s.handleLibraryDelete)))
+
+	mux.HandleFunc("GET /api/playlists", s.require(levelListener, s.needLibrary(s.handlePlaylistList)))
+	mux.HandleFunc("POST /api/playlists", s.require(levelListener, s.needLibrary(s.handlePlaylistCreate)))
+	mux.HandleFunc("POST /api/playlists/import", s.require(levelListener, s.needLibrary(s.handlePlaylistImport)))
+	mux.HandleFunc("GET /api/playlists/{id}", s.require(levelListener, s.needLibrary(s.handlePlaylistGet)))
+	mux.HandleFunc("PATCH /api/playlists/{id}", s.require(levelListener, s.needLibrary(s.handlePlaylistPatch)))
+	mux.HandleFunc("DELETE /api/playlists/{id}", s.require(levelListener, s.needLibrary(s.handlePlaylistDelete)))
+	mux.HandleFunc("POST /api/playlists/{id}/items", s.require(levelListener, s.needLibrary(s.handlePlaylistAddItems)))
+	mux.HandleFunc("DELETE /api/playlists/{id}/items/{item_id}", s.require(levelListener, s.needLibrary(s.handlePlaylistDeleteItem)))
+	mux.HandleFunc("PUT /api/playlists/{id}/items/order", s.require(levelListener, s.needLibrary(s.handlePlaylistReorder)))
+	mux.HandleFunc("POST /api/playlists/{id}/sync", s.require(levelListener, s.needLibrary(s.handlePlaylistSync)))
+	mux.HandleFunc("POST /api/playlists/{id}/download", s.require(levelListener, s.needLibrary(s.handlePlaylistDownload)))
+	mux.HandleFunc("GET /api/playlists/{id}/m3u8", s.require(levelListener, s.needLibrary(s.handlePlaylistM3U8)))
+	mux.HandleFunc("POST /api/playlists/{id}/export", s.require(levelListener, s.needLibrary(s.handlePlaylistExport)))
 
 	mux.HandleFunc("GET /api/admin/accounts", s.require(levelAdmin, s.handleAccounts))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/cookie", s.require(levelAdmin, s.handleAccountCookie))
