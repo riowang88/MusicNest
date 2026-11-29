@@ -28,6 +28,8 @@ export function adminPage(main, { params }) {
 
 // ---------- accounts ----------
 
+const IMPORT_LABEL = { applemusic: '导入 Token', spotify: '导入 sp_dc' };
+
 async function accounts(body) {
   clear(body, head('平台账号', '登录状态决定可下载的音质。Cookie 只保存在 NAS 本地，页面只显示状态与掩码，不会回传明文。'), h('div.empty', '加载中…'));
   const data = await get('/admin/accounts');
@@ -42,27 +44,35 @@ async function accounts(body) {
   }
 
   function fill(card, acc) {
+    const v = acc.view || { state: 'unsupported', label: '不支持查询', details: [] };
     const st = acc.status;
-    let badge;
-    if (acc.status_error) badge = h('span.st.warn', '状态查询失败');
-    else if (!st) badge = h('span.st.muted', '不支持查询');
-    else if (st.logged_in) badge = h('span.st.good', '✓ 已登录');
-    else badge = h('span.st.muted', '未登录');
-    const creds = (acc.credentials || []);
-    const msg = h('div.muted', { style: { fontSize: '14px', minHeight: '0' }, role: 'status' });
+    const creds = acc.credentials || [];
+    const msg = h('div.acc-msg', { role: 'status' });
+    const errText = acc.status_error ? (typeof acc.status_error === 'string' ? acc.status_error : (acc.status_error.message || JSON.stringify(acc.status_error))) : '';
+    const details = v.details || [];
+    const hasDetails = details.length || errText || creds.length || st?.summary;
+    const open = card.querySelector('details.acc-details')?.open;
     clear(card,
-      h('div.row', { style: { justifyContent: 'space-between' } }, h('span', { style: { fontSize: '18px', fontWeight: 700 } }, acc.display_name || acc.platform), badge),
-      st && (st.nickname || st.user_id) ? kv('账号', [st.nickname, st.user_id ? `(${st.user_id})` : ''].filter(Boolean).join(' ')) : null,
-      st?.summary ? kv('状态', st.summary) : null,
-      st?.expires_at ? kv('过期', fmtDate(st.expires_at)) : null,
-      acc.status_error ? h('div.warn', { style: { fontSize: '14px', lineHeight: 1.5 } }, clip(typeof acc.status_error === 'string' ? acc.status_error : (acc.status_error.message || JSON.stringify(acc.status_error)))) : null,
-      creds.length ? h('div', h('div.k', '凭据'), creds.map((c) =>
-        h('div.mono', { style: { marginTop: '2px' } }, `${c.key} = `, c.configured ? `${c.masked}（${c.length} 字符）` : h('span.muted', '未配置')))) : h('div.muted', { style: { fontSize: '14px' } }, '无需凭据'),
+      h('div.acc-head',
+        h('span.acc-name', acc.display_name || acc.platform),
+        h('span.pill.pill-' + v.state, v.label)),
+      v.account ? h('div.acc-line.acc-account', { title: v.account }, v.account) : null,
+      v.tier || v.expiry ? h('div.acc-line.acc-tier', [v.tier, v.expiry].filter(Boolean).join(' · ')) : null,
+      v.health ? h('div.acc-line.acc-health.health-' + v.state, { title: v.health }, clip(v.health, 120)) : null,
+      v.state === 'unsupported' && !creds.length && !acc.can_check_cookie ? h('div.acc-line.muted', '无需账号') : null,
+      hasDetails ? h('details.acc-details', { open: !!open },
+        h('summary', '详情'),
+        details.length ? h('dl.acc-kv', details.map((d) => d.key
+          ? [h('dt', d.key), h('dd', { title: d.value }, d.value || '—')]
+          : [h('dd.acc-kv-full', d.value)])) : null,
+        errText ? h('div.warn.acc-err', clip(errText, 400)) : null,
+        creds.length ? h('div.acc-creds', h('div.k', '凭据（掩码）'), creds.map((c) =>
+          h('div.mono', `${c.key} = `, c.configured ? `${c.masked}（${c.length} 字符）` : h('span.muted', '未配置')))) : null) : null,
       msg,
-      h('div.row',
+      h('div.row.acc-actions',
         acc.can_check_cookie ? h('button.btn', { type: 'button', onClick: (e) => check(e.currentTarget, msg) }, '检查') : null,
         acc.supports_qr ? h('button.btn.acc', { type: 'button', onClick: () => qrLogin(card, acc) }, '扫码登录') : null,
-        acc.can_import_cookie ? h('button.btn' + (acc.supports_qr ? '' : '.acc'), { type: 'button', onClick: () => importCookie(card, acc) }, '导入 Cookie') : null),
+        acc.can_import_cookie ? h('button.btn' + (acc.supports_qr ? '' : '.acc'), { type: 'button', onClick: () => importCookie(card, acc) }, IMPORT_LABEL[acc.platform] || '导入 Cookie') : null),
     );
   }
 
@@ -72,12 +82,12 @@ async function accounts(body) {
     msg.textContent = '检查中…';
     try {
       const r = await post(`/admin/accounts/${encodeURIComponent(card.dataset.platform)}/check`);
-      msg.className = r.ok ? 'good' : 'danger';
+      msg.className = 'acc-msg ' + (r.ok ? 'good' : 'danger');
       const full = (r.ok ? '✓ ' : '✗ ') + (r.message || (r.ok ? '有效' : '无效'));
       msg.textContent = clip(full);
       msg.title = full;
     } catch (err) {
-      msg.className = 'danger';
+      msg.className = 'acc-msg danger';
       msg.textContent = clip(errorText(err));
       msg.title = errorText(err);
     } finally {
@@ -240,7 +250,7 @@ async function accounts(body) {
       return rows;
     }
 
-    modal(`导入 Cookie · ${name}`, (close) => h('form.stack', {
+    modal(`${IMPORT_LABEL[acc.platform] || '导入 Cookie'} · ${name}`, (close) => h('form.stack', {
       onSubmit: async (e) => {
         e.preventDefault();
         const text = input.value.trim();

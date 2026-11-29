@@ -93,6 +93,26 @@ var cookieSpecs = map[string]cookieSpec{
 			"导入后点「检查」：显示昵称即成功；若提示「用户未登录」，说明 Cookie 不是抖音登录态。",
 		}},
 	},
+	"spotify": {
+		Domains:   []string{"spotify.com"},
+		Required:  [][]string{{"sp_dc"}},
+		ValueOnly: true,
+		Guide: cookieGuide{LoginURL: "https://open.spotify.com/", Needed: []string{"sp_dc"}, Steps: []string{
+			"电脑浏览器打开 open.spotify.com 并登录（Premium 账号可下载 AAC 256k，免费账号 128k）。",
+			"F12 → 应用(Application) → Cookie → https://open.spotify.com，复制 sp_dc 的值粘贴；也可整段粘贴 cURL 或 Cookie-Editor JSON，会自动提取。",
+			"sp_dc 有效期约一年；退出网页登录会让它失效。",
+		}},
+	},
+	"youtubemusic": {
+		Domains:  []string{"youtube.com"},
+		Required: [][]string{{"__Secure-3PSID", "SID", "__Secure-1PSID"}, {"__Secure-3PAPISID", "SAPISID", "__Secure-1PAPISID"}},
+		Optional: []string{"HSID", "SSID", "APISID", "LOGIN_INFO", "PREF", "VISITOR_INFO1_LIVE", "__Secure-3PSIDTS", "__Secure-3PSIDCC"},
+		Guide: cookieGuide{LoginURL: "https://music.youtube.com/", Needed: []string{"SID（或 __Secure-3PSID）", "SAPISID（或 __Secure-3PAPISID）"}, Steps: []string{
+			"电脑浏览器打开 music.youtube.com 并登录 Google 账号（可选：不配置也能匿名下载，配置后更稳、少被限流）。",
+			"F12 → 网络(Network)，刷新，右键任一 music.youtube.com/youtubei 请求 → 复制为 cURL，整段粘贴；或用 Cookie-Editor 导出 JSON。",
+			"导入后点「检查」验证下载链路。",
+		}},
+	},
 	"applemusic": {
 		Domains:   []string{"apple.com"},
 		Required:  [][]string{{"media-user-token"}},

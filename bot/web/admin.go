@@ -66,6 +66,7 @@ type accountDTO struct {
 	SupportedLogins []string          `json:"supported_logins"`
 	SupportsQR      bool              `json:"supports_qr"`
 	CookieGuide     *cookieGuide      `json:"cookie_guide"`
+	View            accountView       `json:"view"`
 }
 
 // credentialPairPattern matches "name=value" / "name: value" pairs whose name
@@ -145,6 +146,7 @@ func (s *Server) buildAccount(ctx context.Context, name string) accountDTO {
 		DisplayName:     meta.DisplayName,
 		Credentials:     []maskedSecret{},
 		SupportedLogins: []string{},
+		View:            accountView{State: "unsupported", Label: "不支持查询", Details: []detailPair{}},
 	}
 	if out.DisplayName == "" {
 		out.DisplayName = name
@@ -198,6 +200,7 @@ func (s *Server) buildAccount(ctx context.Context, name string) accountDTO {
 			}
 		}
 	}
+	out.View = s.buildAccountView(ctx, plat, &out)
 	return out
 }
 

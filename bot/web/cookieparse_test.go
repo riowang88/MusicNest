@@ -243,3 +243,39 @@ func TestCookieParserSodaWrongDomain(t *testing.T) {
 		t.Fatalf("music.douyin.com curl: %+v", a)
 	}
 }
+
+func TestSmartImportYouTubeMusicAndSpotify(t *testing.T) {
+	h := newHarness(t)
+	ytm := &fakeAccountPlatform{fakePlatform: &fakePlatform{name: "youtubemusic"}, cfg: h.cfg}
+	sp := &fakeAccountPlatform{fakePlatform: &fakePlatform{name: "spotify"}, cfg: h.cfg}
+	h.cfg.mu.Lock()
+	h.cfg.plugins["youtubemusic"] = config.PluginConfig{}
+	h.cfg.plugins["spotify"] = config.PluginConfig{}
+	h.cfg.mu.Unlock()
+	h.srv.opts.Platforms.(*platform.DefaultManager).Register(ytm)
+	h.srv.opts.Platforms.(*platform.DefaultManager).Register(sp)
+	admin := h.login(testAdminPassword)
+	hdr := map[string]string{csrfHeader: admin.csrf}
+
+	// Cookie-Editor export from music.youtube.com, with a google.com cookie mixed in.
+	export := renderJSON([]sampleCookie{{"SID", "SIDVALUE", ".youtube.com"}, {"SAPISID", "SAPISIDVALUE", ".youtube.com"}, {"LOGIN_INFO", "LIVALUE", ".youtube.com"}, {"NID", "GOOGLEVALUE", ".google.com"}})
+	body := expectStatus(t, h.do("POST", "/api/admin/accounts/youtubemusic/cookie", map[string]string{"cookie": export}, hdr, admin), http.StatusOK, "")
+	if ytm.imported != "SID=SIDVALUE; SAPISID=SAPISIDVALUE; LOGIN_INFO=LIVALUE" || strings.Contains(body, "VALUE") {
+		t.Fatalf("ytm plugin got %q; body %s", ytm.imported, body)
+	}
+	// Missing SAPISID is refused with the name.
+	body = expectStatus(t, h.do("POST", "/api/admin/accounts/youtubemusic/cookie", map[string]string{"cookie": "SID=x"}, hdr, admin), http.StatusBadRequest, "bad_request")
+	if !strings.Contains(body, "SAPISID") {
+		t.Fatalf("missing names not reported: %s", body)
+	}
+	// Spotify gets only the sp_dc value, from a cURL or a bare value.
+	curl := renderCurl("open.spotify.com", []sampleCookie{{"sp_t", "SPT", ""}, {"sp_dc", "AQSPDC0123456789", ""}})
+	expectStatus(t, h.do("POST", "/api/admin/accounts/spotify/cookie", map[string]string{"cookie": curl}, hdr, admin), http.StatusOK, "")
+	if sp.imported != "AQSPDC0123456789" {
+		t.Fatalf("spotify plugin got %q", sp.imported)
+	}
+	expectStatus(t, h.do("POST", "/api/admin/accounts/spotify/cookie", map[string]string{"cookie": "AQBAREVALUE987654"}, hdr, admin), http.StatusOK, "")
+	if sp.imported != "AQBAREVALUE987654" {
+		t.Fatalf("spotify bare value: %q", sp.imported)
+	}
+}
