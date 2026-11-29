@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -798,6 +799,24 @@ func (c *Config) ResolveAPIProxyConfig(plugin string) httpproxy.Config {
 	if !ok {
 		return resolved.Normalized()
 	}
+	// proxy_mode (set by the Web admin) decides explicitly: "global" ignores
+	// the plugin's api_proxy_* keys, "direct" disables the proxy, "custom"
+	// uses the plugin keys. Absent: legacy per-key override below.
+	switch strings.ToLower(strings.TrimSpace(c.GetPluginString(plugin, "proxy_mode"))) {
+	case "global":
+		return resolved.Normalized()
+	case "direct":
+		return httpproxy.Config{}
+	case "custom":
+		return httpproxy.Config{
+			Enabled: true,
+			Type:    c.GetPluginString(plugin, "api_proxy_type"),
+			Host:    c.GetPluginString(plugin, "api_proxy_host"),
+			Port:    c.GetPluginInt(plugin, "api_proxy_port"),
+			Auth:    c.GetPluginString(plugin, "api_proxy_auth"),
+			Headers: httpproxy.ParseHeaders(c.GetPluginString(plugin, "api_proxy_headers")),
+		}.Normalized()
+	}
 	if _, exists := pluginCfg["api_proxy_enabled"]; exists {
 		resolved.Enabled = c.GetPluginBool(plugin, "api_proxy_enabled")
 	}
@@ -817,6 +836,39 @@ func (c *Config) ResolveAPIProxyConfig(plugin string) httpproxy.Config {
 		resolved.Headers = httpproxy.ParseHeaders(c.GetPluginString(plugin, "api_proxy_headers"))
 	}
 	return resolved.Normalized()
+}
+
+// ResolveDownloadProxy returns the proxy URL for a platform's media downloads
+// ("" = direct). Plugin key download_proxy: "" or absent follows the global
+// DownloadProxy, "direct" forces no proxy, "api" reuses the platform's
+// effective API proxy, anything else is a proxy URL.
+func (c *Config) ResolveDownloadProxy(plugin string) string {
+	global := strings.TrimSpace(c.GetString("DownloadProxy"))
+	if plugin == "" {
+		return global
+	}
+	switch v := strings.TrimSpace(c.GetPluginString(plugin, "download_proxy")); strings.ToLower(v) {
+	case "", "global":
+		return global
+	case "direct":
+		return ""
+	case "api":
+		api := c.ResolveAPIProxyConfig(plugin)
+		if !api.EnabledAndReady() {
+			return ""
+		}
+		u := api.URLString()
+		if api.Auth != "" {
+			if user, pass, ok := strings.Cut(api.Auth, ":"); ok {
+				u = api.Type + "://" + url.UserPassword(user, pass).String() + "@" + api.Address()
+			} else {
+				u = api.Type + "://" + url.User(api.Auth).String() + "@" + api.Address()
+			}
+		}
+		return u
+	default:
+		return v
+	}
 }
 
 func loadINI(v *viper.Viper, path string) (*ini.File, error) {

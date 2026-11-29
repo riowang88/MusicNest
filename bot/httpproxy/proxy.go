@@ -121,6 +121,50 @@ func ParseHeaders(raw string) map[string]string {
 	return result
 }
 
+// ParseProxyURL turns "http://user:pass@host:port" / "socks5://host:port" into
+// a Config (Enabled). Supported schemes: http, https, socks5, socks5h.
+func ParseProxyURL(raw string) (Config, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return Config{}, fmt.Errorf("empty proxy url")
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid proxy url: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return Config{}, fmt.Errorf("unsupported proxy scheme %q (http/https/socks5)", u.Scheme)
+	}
+	host := u.Hostname()
+	port, _ := strconv.Atoi(u.Port())
+	if host == "" || port <= 0 || port > 65535 {
+		return Config{}, fmt.Errorf("proxy url needs host:port")
+	}
+	cfg := Config{Enabled: true, Type: scheme, Host: host, Port: port}
+	if u.User != nil {
+		cfg.Auth = u.User.Username()
+		if pw, ok := u.User.Password(); ok {
+			cfg.Auth += ":" + pw
+		}
+	}
+	return cfg.Normalized(), nil
+}
+
+// URLString renders the proxy as a URL without credentials (for display).
+func (cfg Config) URLString() string {
+	n := cfg.Normalized()
+	if n.Address() == "" {
+		return ""
+	}
+	return n.Type + "://" + n.Address()
+}
+
 func NewHTTPClient(cfg Config, timeout time.Duration) (*http.Client, error) {
 	normalized := cfg.Normalized()
 	if !normalized.EnabledAndReady() {
@@ -140,15 +184,18 @@ func NewHTTPClient(cfg Config, timeout time.Duration) (*http.Client, error) {
 			backoff:        defaultBaiduRetryBackoff,
 		}
 		return &http.Client{Transport: retryTransport, Timeout: timeout}, nil
-	case "http", "https":
+	case "http", "https", "socks5", "socks5h":
+		// net/http dials socks5:// proxy URLs itself.
 		proxyURL, err := buildStandardProxyURL(normalized)
 		if err != nil {
 			return nil, err
 		}
 		transport := NewBaseTransport(timeout)
 		transport.Proxy = http.ProxyURL(proxyURL)
-		if headers := buildStandardProxyConnectHeader(normalized); len(headers) > 0 {
-			transport.ProxyConnectHeader = headers
+		if !strings.HasPrefix(normalized.Type, "socks5") {
+			if headers := buildStandardProxyConnectHeader(normalized); len(headers) > 0 {
+				transport.ProxyConnectHeader = headers
+			}
 		}
 		return &http.Client{Transport: transport, Timeout: timeout}, nil
 	default:

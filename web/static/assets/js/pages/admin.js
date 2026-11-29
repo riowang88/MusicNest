@@ -1,7 +1,7 @@
 // Admin: platform accounts, settings, API key, audit log. Admin sessions only.
 
 import { h, clear, icon, toast, modal, debounce, fmtDate, QUALITY_LABEL } from '../ui.js';
-import { get, post, patch, del, errorText, ApiError } from '../api.js';
+import { get, post, patch, put, del, errorText, ApiError } from '../api.js';
 import { navigate } from '../router.js';
 import { errorNotice } from './common.js';
 
@@ -43,7 +43,7 @@ async function accounts(body) {
     cards.set(acc.platform, card);
     grid.append(card);
   }
-  clear(body, head('平台账号', '登录状态决定可下载的音质。Cookie 只保存在 NAS 本地，页面只显示状态与掩码，不会回传明文。'), grid);
+  clear(body, head('平台账号', '登录状态决定可下载的音质。Cookie 只保存在 NAS 本地，页面只显示状态与掩码，不会回传明文。'), globalProxyBlock(), grid);
   for (const acc of data.accounts || []) {
     if (acc.refreshing || acc.view?.state === 'loading') refreshCard(cards.get(acc.platform));
   }
@@ -91,6 +91,7 @@ async function accounts(body) {
         errText ? h('div.warn.acc-err', clip(errText, 400)) : null,
         creds.length ? h('div.acc-creds', h('div.k', '凭据（掩码）'), creds.map((c) =>
           h('div.mono', `${c.key} = `, c.configured ? `${c.masked}（${c.length} 字符）` : h('span.muted', '未配置')))) : null) : null,
+      networkSection(acc),
       msg,
       h('div.row.acc-actions',
         acc.can_check_cookie ? h('button.btn', { type: 'button', onClick: (e) => check(e.currentTarget, msg) }, '检查') : null,
@@ -117,6 +118,119 @@ async function accounts(body) {
     } finally {
       btn.disabled = false;
     }
+  }
+
+  // ---- network (proxy) ----
+
+  function networkSection(acc) {
+    const box = h('div.net-body', h('div.muted', '加载中…'));
+    const det = h('details.acc-details.net', { onToggle: () => { if (det.open && !det.dataset.loaded) { det.dataset.loaded = '1'; loadNet(acc, box); } } },
+      h('summary', '网络'), box);
+    return det;
+  }
+
+  async function loadNet(acc, box) {
+    const base = `/admin/accounts/${encodeURIComponent(acc.platform)}/proxy`;
+    let p;
+    try { p = await get(base); } catch (err) { clear(box, h('div.danger', errorText(err))); return; }
+    const modeSel = h('select.field.sm', { 'aria-label': 'API 请求路线' },
+      [['global', '跟随全局代理'], ['direct', '直连（不走应用代理）'], ['custom', '自定义代理']].map(([v, l]) => h('option', { value: v, selected: p.mode === v }, l)));
+    const url = h('input.field.sm.mono', { placeholder: 'http://192.168.31.18:7777 或 socks5://…', value: p.custom?.url || '', spellcheck: false, autocomplete: 'off' });
+    const authNote = h('div.net-note', p.custom?.auth_set ? '已保存代理账号密码（不显示）；地址不变时保留，换地址需在 URL 里重新填写。' : '需要认证时写成 http://用户:密码@主机:端口，密码只保存在 NAS。');
+    const dlSel = h('select.field.sm', { 'aria-label': '音频下载路线' },
+      [['global', '跟随全局下载代理'], ['direct', '直连'], ['api', '同 API 路线'], ['custom', '自定义代理']].map(([v, l]) => h('option', { value: v, selected: p.download_mode === v }, l)));
+    const dlUrl = h('input.field.sm.mono', { placeholder: 'socks5://…', value: p.download_custom?.url || '', spellcheck: false, autocomplete: 'off' });
+    const eff = h('div.net-eff');
+    const result = h('div.net-result', { role: 'status' });
+    const sync = () => {
+      url.hidden = authNote.hidden = modeSel.value !== 'custom';
+      dlUrl.hidden = dlSel.value !== 'custom';
+    };
+    const showEff = (v) => clear(eff,
+      h('div', h('span.k', '当前 API 路线 '), h('span.mono', v.effective_api)),
+      h('div', h('span.k', '当前下载路线 '), h('span.mono', v.effective_download)),
+      v.runtime_apply ? null : h('div.warn', '此平台改动需重启后生效'));
+    modeSel.addEventListener('change', sync);
+    dlSel.addEventListener('change', sync);
+    sync(); showEff(p);
+    const save = h('button.btn.sm.primary', { type: 'button', onClick: async () => {
+      save.disabled = true;
+      try {
+        const r = await put(base, { mode: modeSel.value, url: url.value.trim(), download_mode: dlSel.value, download_url: dlUrl.value.trim() });
+        showEff(r.proxy);
+        result.className = 'net-result good';
+        result.textContent = r.applied ? '已保存并立即生效' : (r.restart_required ? '已保存，重启后生效' : '已保存');
+        if (r.apply_error) { result.className = 'net-result danger'; result.textContent = '已保存，但应用失败：' + r.apply_error; }
+      } catch (err) { result.className = 'net-result danger'; result.textContent = errorText(err); }
+      finally { save.disabled = false; }
+    } }, '保存');
+    const test = (route) => async (e) => {
+      const btn = e.currentTarget; btn.disabled = true;
+      result.className = 'net-result muted'; result.textContent = '测试中…';
+      try {
+        const r = await post(`${base}/test?route=${route}`);
+        result.className = 'net-result';
+        clear(result, ...renderTest(r));
+      } catch (err) { result.className = 'net-result danger'; result.textContent = errorText(err); }
+      finally { btn.disabled = false; }
+    };
+    clear(box,
+      eff,
+      h('label.net-label', 'API 请求'), modeSel, url, authNote,
+      h('label.net-label', '音频下载'), dlSel, dlUrl,
+      h('div.row.net-actions', save,
+        h('button.btn.sm', { type: 'button', onClick: test('api') }, '测试 API 连接'),
+        h('button.btn.sm', { type: 'button', onClick: test('download') }, '测试下载路线')),
+      result);
+  }
+
+  function renderTest(r) {
+    const line = (label, x) => {
+      if (!x) return null;
+      const ok = x.status && x.status < 500 && !x.error;
+      return h('div.' + (ok ? 'good' : 'danger'), `${label}：`,
+        x.error ? `失败（${x.stuck_at ? '卡在 ' + x.stuck_at + '，' : ''}${(x.ms / 1000).toFixed(1)}s）` : `HTTP ${x.status} · ${x.ms} ms`,
+        x.remote ? h('span.muted', ` · 连到 ${x.remote}`) : null);
+    };
+    const e = r.egress || {};
+    return [
+      h('div.muted', `路线：${r.route}`),
+      line(r.target ? new URL(r.target.url).host : '目标', r.target),
+      line('出口查询', e),
+      e.country ? h('div', `出口：${e.country}${e.region ? ' · ' + e.region : ''}${e.org ? ' · ' + e.org : ''}${e.ip ? ' · ' + e.ip : ''}`) : null,
+    ];
+  }
+
+  function globalProxyBlock() {
+    const box = h('div.net-body', h('div.muted', '加载中…'));
+    const det = h('details.tile.card.net-global', { onToggle: () => { if (det.open && !det.dataset.loaded) { det.dataset.loaded = '1'; loadGlobal(box); } } },
+      h('summary', h('span.acc-name', '全局网络代理'), h('span.muted.net-sum', '各平台默认跟随这里；平台卡片的「网络」里可单独改为直连或自定义')), box);
+    return det;
+  }
+
+  async function loadGlobal(box) {
+    let g;
+    try { g = await get('/admin/proxy'); } catch (err) { clear(box, h('div.danger', errorText(err))); return; }
+    const locked = new Set(g.env_locked || []);
+    const api = h('input.field.sm.mono', { value: g.api?.url || '', placeholder: '留空 = 不使用（直连）', disabled: locked.has('ApiProxyHost'), spellcheck: false });
+    const dl = h('input.field.sm.mono', { value: g.download?.url || '', placeholder: '留空 = 直连下载', disabled: locked.has('DownloadProxy'), spellcheck: false });
+    const result = h('div.net-result', { role: 'status' });
+    const save = h('button.btn.sm.primary', { type: 'button', onClick: async () => {
+      save.disabled = true;
+      try {
+        const r = await put('/admin/proxy', { api_url: api.value.trim(), download_url: dl.value.trim() });
+        result.className = 'net-result good';
+        result.textContent = '已保存' + (r.applied?.length ? `，已立即应用到：${r.applied.join('、')}` : '') + '；其余平台重启后生效。下载代理立即生效。';
+      } catch (err) { result.className = 'net-result danger'; result.textContent = errorText(err); }
+      finally { save.disabled = false; }
+    } }, '保存');
+    clear(box,
+      h('label.net-label', 'API 代理（ApiProxy*）'), api,
+      h('div.net-note', (g.api?.auth_set ? '已保存账号密码（不显示，地址不变时保留）。' : '') + '支持 http:// 和 socks5://。国内平台建议在各自卡片里设为直连。'),
+      h('label.net-label', '下载代理（DownloadProxy）'), dl,
+      h('div.net-note', (g.download?.auth_set ? '已保存账号密码（不显示）。' : '') + '只用于未单独设置下载路线的平台；国内 CDN 走海外代理会很慢。'),
+      locked.size ? h('div.warn', '被环境变量锁定：' + [...locked].join('、')) : null,
+      h('div.row.net-actions', save), result);
   }
 
   function qrLogin(card, acc) {

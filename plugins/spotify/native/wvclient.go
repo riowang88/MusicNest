@@ -21,6 +21,7 @@ import (
 // It is safe for concurrent use; the web token is cached and refreshed under a
 // mutex.
 type WidevineClient struct {
+	httpMu     sync.RWMutex
 	httpClient *http.Client
 	spDC       string
 	device     *widevine.Device
@@ -67,6 +68,23 @@ func (c *WidevineClient) Configured() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.spDC != ""
+}
+
+// SetHTTPClient swaps the HTTP client (token minting, license and media
+// download) at runtime, e.g. after a proxy change in the Web admin.
+func (c *WidevineClient) SetHTTPClient(hc *http.Client) {
+	if c == nil || hc == nil {
+		return
+	}
+	c.httpMu.Lock()
+	c.httpClient = hc
+	c.httpMu.Unlock()
+}
+
+func (c *WidevineClient) http() *http.Client {
+	c.httpMu.RLock()
+	defer c.httpMu.RUnlock()
+	return c.httpClient
 }
 
 // SetCookie replaces the sp_dc cookie at runtime (Web admin import) and drops
@@ -118,7 +136,7 @@ func (c *WidevineClient) AccountProduct(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	product, err := fetchProductState(ctx, c.httpClient, auth)
+	product, err := fetchProductState(ctx, c.http(), auth)
 	if err != nil {
 		return "", err
 	}
@@ -135,7 +153,7 @@ func (c *WidevineClient) ensureToken(ctx context.Context) (WebAuth, error) {
 	if c.token != "" && time.Now().Before(c.tokenExpiry.Add(-60*time.Second)) {
 		return WebAuth{Bearer: c.token, ClientToken: c.clientToken}, nil
 	}
-	wt, err := WebTokenFromCookie(ctx, c.httpClient, c.spDC)
+	wt, err := WebTokenFromCookie(ctx, c.http(), c.spDC)
 	if err != nil {
 		return WebAuth{}, err
 	}
@@ -172,7 +190,7 @@ func (c *WidevineClient) Download(ctx context.Context, trackID string, preferred
 		return nil, err
 	}
 
-	res, err := DownloadWidevineMP4(ctx, c.httpClient, auth, device, trackID, preferredBitrate, destPath)
+	res, err := DownloadWidevineMP4(ctx, c.http(), auth, device, trackID, preferredBitrate, destPath)
 	if err != nil {
 		// Drop the token so a stale-token failure self-heals next call.
 		c.mu.Lock()

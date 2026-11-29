@@ -17,6 +17,7 @@ import (
 
 	"github.com/liuran001/MusicBot-Go/bot/config"
 	"github.com/liuran001/MusicBot-Go/bot/db"
+	"github.com/liuran001/MusicBot-Go/bot/httpproxy"
 	"github.com/liuran001/MusicBot-Go/bot/platform"
 	"github.com/liuran001/MusicBot-Go/bot/platform/registry"
 	"golang.org/x/crypto/bcrypt"
@@ -631,4 +632,62 @@ func TestMaskSecret(t *testing.T) {
 	if m := maskSecret("k", "`abcdefghijklmnopqrstuvwxyz`"); m.Masked != "••••wxyz" {
 		t.Fatalf("got %q", m.Masked)
 	}
+}
+
+func (c *fakeConfig) PersistPluginConfig(plugin string, pairs map[string]string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.plugins[plugin] == nil {
+		c.plugins[plugin] = config.PluginConfig{}
+	}
+	for k, v := range pairs {
+		c.plugins[plugin][k] = v
+	}
+	return nil
+}
+
+func (c *fakeConfig) pluginStr(plugin, key string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.plugins[plugin][key]
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(fmt.Sprint(v)), true
+}
+
+// ResolveAPIProxyConfig mirrors config.Config (proxy_mode + api_proxy_*).
+func (c *fakeConfig) ResolveAPIProxyConfig(plugin string) httpproxy.Config {
+	global := httpproxy.Config{Enabled: c.GetBool("ApiProxyEnabled"), Type: c.GetString("ApiProxyType"), Host: c.GetString("ApiProxyHost"), Port: c.GetInt("ApiProxyPort"), Auth: c.GetString("ApiProxyAuth")}.Normalized()
+	mode, _ := c.pluginStr(plugin, "proxy_mode")
+	switch mode {
+	case "direct":
+		return httpproxy.Config{}
+	case "custom":
+		typ, _ := c.pluginStr(plugin, "api_proxy_type")
+		host, _ := c.pluginStr(plugin, "api_proxy_host")
+		port, _ := c.pluginStr(plugin, "api_proxy_port")
+		auth, _ := c.pluginStr(plugin, "api_proxy_auth")
+		p, _ := strconv.Atoi(port)
+		return httpproxy.Config{Enabled: true, Type: typ, Host: host, Port: p, Auth: auth}.Normalized()
+	}
+	return global
+}
+
+func (c *fakeConfig) ResolveDownloadProxy(plugin string) string {
+	global := c.GetString("DownloadProxy")
+	v, _ := c.pluginStr(plugin, "download_proxy")
+	switch v {
+	case "", "global":
+		return global
+	case "direct":
+		return ""
+	case "api":
+		pc := c.ResolveAPIProxyConfig(plugin)
+		if !pc.EnabledAndReady() {
+			return ""
+		}
+		return pc.URLString()
+	}
+	return v
 }

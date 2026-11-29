@@ -55,8 +55,13 @@ type prevalidatedURLContextKey struct{}
 type downloadOwnedHeadersContextKey struct{}
 
 type DownloadServiceOptions struct {
-	Timeout              time.Duration
-	Proxy                string
+	Timeout time.Duration
+	// Proxy is the global DownloadProxy, used when the request carries no
+	// platform (see WithPlatform) or ProxyForPlatform is nil.
+	Proxy string
+	// ProxyForPlatform returns the proxy URL for a platform's media downloads
+	// ("" = direct). It is consulted per request, so changes apply at once.
+	ProxyForPlatform     func(platform string) string
 	CheckMD5             bool
 	MaxRetries           int
 	EnableMultipart      bool
@@ -90,11 +95,13 @@ func NewDownloadService(opts DownloadServiceOptions) *DownloadService {
 		ResponseHeaderTimeout: minDuration(opts.Timeout, 10*time.Second),
 		ExpectContinueTimeout: 1 * time.Second,
 	}
+	var globalProxy *url.URL
 	if proxyAddr != "" {
 		if proxyURL, err := normalizeProxyURL(proxyAddr); err == nil {
-			transport.Proxy = http.ProxyURL(proxyURL)
+			globalProxy = proxyURL
 		}
 	}
+	transport.Proxy = downloadProxyFunc(globalProxy, opts.ProxyForPlatform)
 
 	client := &http.Client{
 		Transport: transport,
@@ -802,6 +809,39 @@ func rewriteNeteaseHost(rawURL string) string {
 	}
 	parsed.Host = neteaseHostReplacer.Replace(parsed.Host)
 	return parsed.String()
+}
+
+type downloadPlatformContextKey struct{}
+
+// WithPlatform tags a download request with its platform so the platform's
+// own download proxy (plugin key download_proxy) is used instead of the
+// global DownloadProxy.
+func WithPlatform(ctx context.Context, platform string) context.Context {
+	return context.WithValue(ctx, downloadPlatformContextKey{}, strings.TrimSpace(platform))
+}
+
+// downloadProxyFunc picks the proxy per request: the platform's, when the
+// request is tagged and a resolver is configured, else the global one.
+func downloadProxyFunc(global *url.URL, resolve func(string) string) func(*http.Request) (*url.URL, error) {
+	return func(req *http.Request) (*url.URL, error) {
+		if resolve != nil {
+			// Untagged requests resolve "" (the global DownloadProxy), so a
+			// change to the global setting applies without a restart too.
+			name, _ := req.Context().Value(downloadPlatformContextKey{}).(string)
+			{
+				raw := strings.TrimSpace(resolve(name))
+				if raw == "" {
+					return nil, nil
+				}
+				u, err := normalizeProxyURL(raw)
+				if err != nil {
+					return nil, err
+				}
+				return u, nil
+			}
+		}
+		return global, nil
+	}
 }
 
 func normalizeProxyURL(raw string) (*url.URL, error) {

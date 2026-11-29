@@ -48,10 +48,10 @@ const (
 
 // innertubeContext is the "context" object every InnerTube request carries.
 type innertubeContext struct {
-	Client     clientInfo       `json:"client"`
-	ThirdParty *thirdPartyInfo  `json:"thirdParty,omitempty"`
-	User       *userInfo        `json:"user,omitempty"`
-	Request    *requestInfo     `json:"request,omitempty"`
+	Client     clientInfo      `json:"client"`
+	ThirdParty *thirdPartyInfo `json:"thirdParty,omitempty"`
+	User       *userInfo       `json:"user,omitempty"`
+	Request    *requestInfo    `json:"request,omitempty"`
 }
 
 type thirdPartyInfo struct {
@@ -152,17 +152,17 @@ type playerResponse struct {
 }
 
 type streamFormat struct {
-	Itag             int    `json:"itag"`
-	URL              string `json:"url"`
-	MimeType         string `json:"mimeType"`
-	Bitrate          int    `json:"bitrate"`
-	AverageBitrate   int    `json:"averageBitrate"`
-	ContentLength    string `json:"contentLength"`
-	AudioQuality     string `json:"audioQuality"`
-	AudioSampleRate  string `json:"audioSampleRate"`
-	AudioChannels    int    `json:"audioChannels"`
-	SignatureCipher  string `json:"signatureCipher"`
-	Quality          string `json:"quality"`
+	Itag            int    `json:"itag"`
+	URL             string `json:"url"`
+	MimeType        string `json:"mimeType"`
+	Bitrate         int    `json:"bitrate"`
+	AverageBitrate  int    `json:"averageBitrate"`
+	ContentLength   string `json:"contentLength"`
+	AudioQuality    string `json:"audioQuality"`
+	AudioSampleRate string `json:"audioSampleRate"`
+	AudioChannels   int    `json:"audioChannels"`
+	SignatureCipher string `json:"signatureCipher"`
+	Quality         string `json:"quality"`
 }
 
 type thumbnail struct {

@@ -515,3 +515,20 @@ h2.sub { margin: 0; font-size: 26px; font-weight: 700; }
 .card.acc-refreshing .pill { animation: acc-pulse 1.2s ease-in-out infinite; }
 @keyframes acc-pulse { 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) { .card.acc-refreshing .pill { animation: none; } }
+
+/* Network (proxy) settings: per card and global. */
+.net-body { display: flex; flex-direction: column; gap: 6px; }
+.net-label { font-size: 13px; font-weight: 700; margin-top: 4px; }
+.net-note { font-size: 12px; color: var(--muted); line-height: 1.5; }
+.net-eff { font-size: 12px; display: flex; flex-direction: column; gap: 2px; word-break: break-all; }
+.net-eff .k { color: var(--muted); }
+.net-actions { gap: 6px; flex-wrap: wrap; }
+.net-result { font-size: 13px; line-height: 1.5; display: flex; flex-direction: column; gap: 2px; word-break: break-word; }
+.net-result:empty { display: none; }
+.field.sm { min-height: 38px; font-size: 13px; padding: 0 12px; }
+select.field.sm { padding-right: 28px; }
+.net-global > summary { cursor: pointer; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.net-global > summary::-webkit-details-marker { display: none; }
+.net-global[open] { gap: 10px; }
+.net-sum { font-size: 13px; font-weight: 400; }
+.net-global { margin-bottom: 14px; }
