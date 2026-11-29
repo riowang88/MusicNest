@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -99,20 +100,16 @@ func (s *SodaPlatform) AccountStatus(ctx context.Context) (platform.AccountStatu
 		return status, nil
 	}
 	var notLoggedIn *sodaNotLoggedInError
+	var probeErr *sodaProbeError
 	douyinReason := ""
 	if errors.As(err, &notLoggedIn) && len(keys) > 0 {
-		douyinReason = "- 抖音返回: " + notLoggedIn.Reason + "（Cookie 需来自 music.douyin.com / www.douyin.com 登录，汽水音乐合作平台或 qishui.com 的 Cookie 无效）"
+		douyinReason = "- 抖音返回: " + notLoggedIn.Reason + "（Cookie 需来自抖音网页版 www.douyin.com 的登录；music.douyin.com 是汽水音乐合作平台，那里的登录不一定是抖音会话）"
 	}
-	if s.client.CanAccessCoreContent(probeCtx) {
-		lines := []string{"- 状态: 公开内容接口可访问，登录态未确认", "- 账号资料接口未返回用户信息；公开试听不代表 Cookie 有效"}
-		if douyinReason != "" {
-			lines = append(lines, douyinReason)
-		}
-		if len(core) > 0 {
-			lines = append(lines, "- 关键字段: "+strings.Join(core, ", "))
-		}
-		if len(keys) > 0 {
-			lines = append(lines, "- Cookie 字段: "+strings.Join(keys, ", "))
+	if errors.As(err, &probeErr) && len(core) > 0 {
+		lines := []string{
+			"- 状态: Cookie 已导入，但抖音接口未返回账号信息，当前无法验证登录（可能需要请求签名或被风控）",
+			"- 探测: " + probeErr.Diag,
+			"- 关键字段: " + strings.Join(core, ", "),
 		}
 		status.Summary = strings.Join(lines, "\n")
 		return status, nil
@@ -216,48 +213,129 @@ func (c *Client) FetchSelfProfile(ctx context.Context) (*sodaSelfProfileResponse
 	if c == nil {
 		return nil, fmt.Errorf("soda client unavailable")
 	}
-	body, err := c.getJSONWithHeaders(ctx, "https://www.douyin.com/aweme/v1/web/user/profile/self/", map[string]string{
-		"Referer": "https://music.douyin.com/",
-	})
-	reason := ""
-	if err == nil {
-		var resp sodaSelfProfileResponse
-		if json.Unmarshal(body, &resp) == nil {
-			uid := strings.TrimSpace(firstNonEmptyString(resp.User.UID, resp.Data.UID))
-			if uid != "" {
-				return &resp, nil
-			}
-			if resp.StatusCode != 0 && strings.TrimSpace(resp.StatusMsg) != "" {
-				reason = fmt.Sprintf("%s (status_code=%d)", strings.TrimSpace(resp.StatusMsg), resp.StatusCode)
-			}
+	var reasons, diags []string
+	for _, probe := range []struct{ name, url string }{
+		{"profile/self", "https://www.douyin.com/aweme/v1/web/user/profile/self/"},
+		{"account/info", "https://www.douyin.com/passport/web/account/info/"},
+	} {
+		status, body, err := c.probeJSON(ctx, probe.url)
+		res, reason, diag := parseSodaAccountProbe(status, body, err)
+		diags = append(diags, probe.name+": "+diag)
+		if c.logger != nil {
+			c.logger.Info("soda account probe", "endpoint", probe.name, "result", diag)
 		}
-	}
-	body, err = c.getJSONWithHeaders(ctx, "https://www.douyin.com/passport/web/account/info/", map[string]string{
-		"Referer": "https://music.douyin.com/",
-	})
-	if err != nil {
-		return nil, err
-	}
-	var alt sodaAccountInfoResponse
-	if err := json.Unmarshal(body, &alt); err != nil {
-		return nil, err
-	}
-	uid := strings.TrimSpace(alt.Data.UID)
-	if uid == "" {
-		if d := strings.TrimSpace(alt.Data.Description); d != "" {
-			reason = strings.TrimSpace(strings.Join([]string{reason, d}, "；"))
-			reason = strings.TrimPrefix(reason, "；")
+		if res != nil {
+			return res, nil
 		}
 		if reason != "" {
-			return nil, &sodaNotLoggedInError{Reason: reason}
+			reasons = append(reasons, reason)
 		}
-		return nil, fmt.Errorf("soda account status unavailable")
 	}
-	result := &sodaSelfProfileResponse{}
-	result.Data.UID = uid
-	result.Data.Nickname = strings.TrimSpace(alt.Data.Nickname)
-	result.Data.UniqueID = strings.TrimSpace(alt.Data.UniqueID)
-	return result, nil
+	if len(reasons) > 0 {
+		return nil, &sodaNotLoggedInError{Reason: strings.Join(reasons, "；")}
+	}
+	return nil, &sodaProbeError{Diag: strings.Join(diags, "；")}
+}
+
+// sodaProbeError: douyin answered, but with nothing that says logged in or
+// logged out (empty body, a verification page, unexpected JSON). Usually the
+// web API wants signed parameters (a_bogus/msToken) or the egress is
+// risk-controlled; the cookie may still be fine.
+type sodaProbeError struct{ Diag string }
+
+func (e *sodaProbeError) Error() string { return "douyin 账号接口无有效响应: " + e.Diag }
+
+// probeJSON is a GET that keeps the status and (bounded) body even for
+// non-200 answers, for diagnostics.
+func (c *Client) probeJSON(ctx context.Context, rawURL string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("User-Agent", sodaUserAgent)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Referer", "https://www.douyin.com/")
+	if cookie := strings.TrimSpace(c.cookie); cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	return resp.StatusCode, body, err
+}
+
+// parseSodaAccountProbe reads either probe's answer. It returns the profile
+// when a uid is present, an explicit "not logged in" reason, and always a
+// short diagnostic that never contains personal data or cookie values.
+func parseSodaAccountProbe(status int, body []byte, err error) (*sodaSelfProfileResponse, string, string) {
+	if err != nil {
+		return nil, "", "请求失败 " + truncateSoda(err.Error(), 80)
+	}
+	trimmed := strings.TrimSpace(string(body))
+	switch {
+	case status != http.StatusOK && trimmed == "":
+		return nil, "", fmt.Sprintf("HTTP %d 空响应", status)
+	case trimmed == "":
+		return nil, "", fmt.Sprintf("HTTP %d 空响应（通常是缺少签名参数）", status)
+	case !strings.HasPrefix(trimmed, "{"):
+		return nil, "", fmt.Sprintf("HTTP %d 非 JSON（%d 字节，可能是验证页）", status, len(body))
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, "", fmt.Sprintf("HTTP %d JSON 解析失败", status)
+	}
+	user, _ := m["user"].(map[string]any)
+	data, _ := m["data"].(map[string]any)
+	uid := firstNonEmptyString(jsonText(user, "uid"), jsonText(user, "uid_str"), jsonText(data, "uid"), jsonText(data, "user_id_str"), jsonText(data, "user_id"))
+	if uid != "" && uid != "0" {
+		res := &sodaSelfProfileResponse{}
+		res.User.UID = uid
+		res.User.Nickname = firstNonEmptyString(jsonText(user, "nickname"), jsonText(data, "nickname"), jsonText(data, "screen_name"), jsonText(data, "name"))
+		res.User.UniqueID = firstNonEmptyString(jsonText(user, "unique_id"), jsonText(data, "unique_id"))
+		return res, "", fmt.Sprintf("HTTP %d 已登录", status)
+	}
+	code := firstNonEmptyString(jsonText(m, "status_code"), jsonText(data, "error_code"))
+	msg := firstNonEmptyString(jsonText(m, "status_msg"), jsonText(data, "description"))
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	diag := fmt.Sprintf("HTTP %d code=%s msg=%s keys=%s", status, firstNonEmptyString(code, "-"), truncateSoda(firstNonEmptyString(msg, "-"), 40), strings.Join(keys, ","))
+	if strings.Contains(msg, "未登录") || strings.Contains(msg, "会话过期") || strings.Contains(msg, "重新登录") {
+		reason := msg
+		if code != "" {
+			reason = fmt.Sprintf("%s (code=%s)", msg, code)
+		}
+		return nil, reason, diag
+	}
+	return nil, "", diag
+}
+
+func jsonText(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	switch v := m[key].(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case json.Number:
+		return v.String()
+	}
+	return ""
+}
+
+func truncateSoda(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return string(r)
 }
 
 func (c *Client) CanAccessCoreContent(ctx context.Context) bool {
