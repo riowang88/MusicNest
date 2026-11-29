@@ -19,6 +19,7 @@ import (
 
 // Client talks to YouTube's InnerTube API. It is safe for concurrent use.
 type Client struct {
+	httpMu     sync.RWMutex
 	httpClient *http.Client
 	cookieMu   sync.RWMutex
 	cookie     string
@@ -48,6 +49,9 @@ func (c *Client) SetCookie(cookie string) {
 	c.cookieMu.Unlock()
 }
 
+// visitorDataTimeout caps the best-effort watch-page fetch.
+const visitorDataTimeout = 5 * time.Second
+
 // NewClient builds a Client with the given request timeout.
 func NewClient(cookie string, timeout time.Duration, logger bot.Logger) *Client {
 	if timeout <= 0 {
@@ -68,19 +72,27 @@ func (c *Client) SetAPIProxy(cfg httpproxy.Config) error {
 		return nil
 	}
 	timeout := 20 * time.Second
-	if c.httpClient != nil && c.httpClient.Timeout > 0 {
-		timeout = c.httpClient.Timeout
+	if cur := c.client(); cur != nil && cur.Timeout > 0 {
+		timeout = cur.Timeout
 	}
 	proxied, err := httpproxy.NewHTTPClient(cfg, timeout)
 	if err != nil {
 		return err
 	}
 	if proxied == nil {
-		c.httpClient = &http.Client{Timeout: timeout}
-		return nil
+		proxied = &http.Client{Timeout: timeout}
 	}
+	c.httpMu.Lock()
 	c.httpClient = proxied
+	c.httpMu.Unlock()
 	return nil
+}
+
+// client returns the current HTTP client; SetAPIProxy may swap it at runtime.
+func (c *Client) client() *http.Client {
+	c.httpMu.RLock()
+	defer c.httpMu.RUnlock()
+	return c.httpClient
 }
 
 // webContext / iosContext build the per-request client contexts.
@@ -115,7 +127,7 @@ func androidVRContext() innertubeContext {
 // post sends an InnerTube POST and returns the raw body. base is one of the
 // innerTubeBase* constants; endpoint is e.g. "search" / "player".
 func (c *Client) post(ctx context.Context, base, endpoint string, payload any, userAgent string, extraHeaders map[string]string) ([]byte, error) {
-	if c == nil || c.httpClient == nil {
+	if c == nil || c.client() == nil {
 		return nil, platform.ErrUnavailable
 	}
 	body, err := json.Marshal(payload)
@@ -143,7 +155,7 @@ func (c *Client) post(ctx context.Context, base, endpoint string, payload any, u
 	for k, v := range extraHeaders {
 		req.Header.Set(k, v)
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req, endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -301,6 +313,9 @@ func (c *Client) getVisitorData(ctx context.Context, forceRefresh bool) string {
 // fetchVisitorData GETs a watch page and extracts visitorData from the embedded
 // ytcfg/initial data. The page ships it in a few shapes; we scan tolerantly.
 func (c *Client) fetchVisitorData(ctx context.Context) string {
+	// Best effort: never let the watch page stall the player call behind it.
+	ctx, cancel := withTimeout(ctx, visitorDataTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		"https://www.youtube.com/watch?v=dQw4w9WgXcQ&bpctr=9999999999&has_verified=1", nil)
 	if err != nil {
@@ -309,7 +324,7 @@ func (c *Client) fetchVisitorData(ctx context.Context) string {
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15")
 	req.Header.Set("Accept-Language", "en-us,en;q=0.5")
 	req.Header.Set("Cookie", "PREF=hl=en&tz=UTC; SOCS=CAI")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req, "watch(visitorData)")
 	if err != nil {
 		return ""
 	}

@@ -2,7 +2,10 @@ package spotify
 
 import (
 	"context"
+	"github.com/liuran001/MusicBot-Go/bot/httpproxy"
 	"io"
+	"net/http"
+	"time"
 
 	"github.com/liuran001/MusicBot-Go/bot/platform"
 )
@@ -145,4 +148,31 @@ func (p *SpotifyPlatform) MatchArtistURL(rawURL string) (string, bool) {
 
 func (p *SpotifyPlatform) MatchText(text string) (string, bool) {
 	return NewTextMatcher().MatchText(text)
+}
+
+type httpClientSetter interface {
+	SetHTTPClient(*http.Client)
+}
+
+// ApplyAPIProxy switches both the Web API client and the native audio path
+// (token, license and media download) to a new proxy setting at runtime.
+func (p *SpotifyPlatform) ApplyAPIProxy(cfg httpproxy.Config) error {
+	if p == nil || p.client == nil {
+		return nil
+	}
+	if err := p.client.SetAPIProxy(cfg); err != nil {
+		return err
+	}
+	if setter, ok := p.native.(httpClientSetter); ok {
+		timeout := 15 * time.Second
+		hc, err := httpproxy.NewHTTPClient(cfg, timeout)
+		if err != nil {
+			return err
+		}
+		if hc == nil {
+			hc = &http.Client{Timeout: timeout}
+		}
+		setter.SetHTTPClient(hc)
+	}
+	return nil
 }

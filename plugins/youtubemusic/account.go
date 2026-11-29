@@ -12,6 +12,9 @@ import (
 
 const youtubeMusicCookieCheckVideoID = "dQw4w9WgXcQ"
 
+// statusProbeTimeout bounds the AccountStatus search probe.
+const statusProbeTimeout = 5 * time.Second
+
 func (p *YouTubeMusicPlatform) SupportedLoginMethods() []string {
 	return []string{"cookie", "status", "check"}
 }
@@ -64,7 +67,10 @@ func (p *YouTubeMusicPlatform) AccountStatus(ctx context.Context) (platform.Acco
 		lines = append(lines, "- 状态: 访客模式（未配置 Cookie）")
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	// One small search request. Bounded below the Web admin's per-platform
+	// cap so a hang is reported with the phase it was stuck in instead of a
+	// bare timeout.
+	probeCtx, cancel := context.WithTimeout(ctx, statusProbeTimeout)
 	defer cancel()
 	results, err := p.client.Search(probeCtx, "test", 1)
 	if err != nil {

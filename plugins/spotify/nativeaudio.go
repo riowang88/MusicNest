@@ -3,6 +3,7 @@ package spotify
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,13 @@ func newNativeSource(client *native.WidevineClient) *nativeSource {
 
 func (n *nativeSource) Available() bool {
 	return n != nil && n.client != nil && n.client.Configured()
+}
+
+// SetHTTPClient forwards a new (proxied) HTTP client to the Widevine client.
+func (n *nativeSource) SetHTTPClient(hc *http.Client) {
+	if n != nil && n.client != nil {
+		n.client.SetHTTPClient(hc)
+	}
 }
 
 // SetCookie forwards a new sp_dc to the Widevine client.

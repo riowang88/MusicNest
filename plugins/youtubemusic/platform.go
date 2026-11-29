@@ -2,6 +2,7 @@ package youtubemusic
 
 import (
 	"context"
+	"github.com/liuran001/MusicBot-Go/bot/httpproxy"
 	"io"
 
 	"github.com/liuran001/MusicBot-Go/bot/platform"
@@ -93,4 +94,13 @@ func (p *YouTubeMusicPlatform) MatchText(text string) (string, bool) {
 // ShortLinkHosts declares youtu.be so short links are resolved before matching.
 func (p *YouTubeMusicPlatform) ShortLinkHosts() []string {
 	return []string{"youtu.be"}
+}
+
+// ApplyAPIProxy switches the InnerTube client to a new proxy setting at
+// runtime (Web admin). In-flight requests finish on the old client.
+func (p *YouTubeMusicPlatform) ApplyAPIProxy(cfg httpproxy.Config) error {
+	if p == nil || p.client == nil {
+		return nil
+	}
+	return p.client.SetAPIProxy(cfg)
 }
