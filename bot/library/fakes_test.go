@@ -122,13 +122,16 @@ type fakePrepare struct {
 	err   error
 	// progress bytes reported
 	total int64
+	// steps, when > 0, reports progress in that many equal increments
+	// (instead of half + full).
+	steps int
 }
 
 func (f *fakePrepare) fn(dir string) prepareFunc {
 	return func(ctx context.Context, plat platform.Platform, track *platform.Track, trackID string, info *platform.DownloadInfo, songInfo *botpkg.SongInfo, progress pipeline.ProgressFunc, hook func(*platform.Track, *id3.TagData)) (string, []string, error) {
 		f.mu.Lock()
 		f.calls++
-		block, ferr, total := f.block, f.err, f.total
+		block, ferr, total, steps := f.block, f.err, f.total, f.steps
 		f.mu.Unlock()
 		if block != nil {
 			select {
@@ -140,7 +143,11 @@ func (f *fakePrepare) fn(dir string) prepareFunc {
 		if ferr != nil {
 			return "", nil, ferr
 		}
-		if progress != nil && total > 0 {
+		if progress != nil && total > 0 && steps > 0 {
+			for i := 1; i <= steps; i++ {
+				progress(total*int64(i)/int64(steps), total)
+			}
+		} else if progress != nil && total > 0 {
 			progress(total/2, total)
 			progress(total, total)
 		}

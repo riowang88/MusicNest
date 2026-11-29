@@ -141,6 +141,10 @@ func (s *Server) rememberTrack(platformName, trackID string, t *platform.Track) 
 	if t.Album != nil {
 		m.Album = t.Album.Title
 	}
+	s.setTrackMeta(platformName, trackID, m)
+}
+
+func (s *Server) setTrackMeta(platformName, trackID string, m trackMeta) {
 	s.trackMetaMu.Lock()
 	if len(s.trackMeta) >= maxTrackMeta {
 		clear(s.trackMeta)
@@ -156,19 +160,20 @@ func (s *Server) lookupTrackMeta(platformName, trackID string) (trackMeta, bool)
 	return m, ok
 }
 
-// learnTrackAsync fetches metadata in the background so queued jobs show a
-// title before the library finishes them.
-func (s *Server) learnTrackAsync(platformName, trackID string) {
-	if _, ok := s.lookupTrackMeta(platformName, trackID); ok {
-		return
+// trackMetaFor returns display metadata for a track: from the in-memory
+// cache (search results, playlist snapshots, earlier lookups) or, failing
+// that, one short catalog lookup. Empty on failure.
+func (s *Server) trackMetaFor(ctx context.Context, platformName, trackID string) trackMeta {
+	if m, ok := s.lookupTrackMeta(platformName, trackID); ok {
+		return m
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if t, err := s.getFetcher().Track(ctx, s.opts.Platforms, platformName, trackID); err == nil {
-			s.rememberTrack(platformName, trackID, t)
-		}
-	}()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if t, err := s.getFetcher().Track(ctx, s.opts.Platforms, platformName, trackID); err == nil {
+		s.rememberTrack(platformName, trackID, t)
+	}
+	m, _ := s.lookupTrackMeta(platformName, trackID)
+	return m
 }
 
 func (s *Server) jobDTO(ctx context.Context, job *db.DownloadJobModel) downloadJobDTO {
@@ -252,14 +257,16 @@ func (s *Server) enqueue(ctx context.Context, platName, trackID string, quality 
 	if !plat.SupportsDownload() {
 		return nil, http.StatusConflict, "not_supported", errors.New(platName + " does not support download")
 	}
-	job, err := s.opts.Library.Enqueue(ctx, library.Request{Platform: platName, TrackID: trackID, Quality: quality})
+	// Store the display name on the job row now, so queued and failed jobs
+	// keep it across restarts.
+	meta := s.trackMetaFor(ctx, platName, trackID)
+	job, err := s.opts.Library.Enqueue(ctx, library.Request{Platform: platName, TrackID: trackID, Quality: quality, Title: meta.Title, Artist: meta.Artist})
 	if err != nil {
 		if errors.Is(err, library.ErrClosed) {
 			return nil, http.StatusServiceUnavailable, "library_disabled", err
 		}
 		return nil, http.StatusInternalServerError, "internal", err
 	}
-	s.learnTrackAsync(platName, trackID)
 	return job, 0, "", nil
 }
 
@@ -445,6 +452,11 @@ func (s *Server) handleDownloadRetry(w http.ResponseWriter, r *http.Request) {
 	quality, err := platform.ParseQuality(job.Quality)
 	if err != nil {
 		quality = platform.QualityHigh
+	}
+	if job.Title != "" {
+		if _, known := s.lookupTrackMeta(job.Platform, job.TrackID); !known {
+			s.setTrackMeta(job.Platform, job.TrackID, trackMeta{Title: job.Title, Artist: job.Artist})
+		}
 	}
 	next, status, code, err := s.enqueue(r.Context(), job.Platform, job.TrackID, quality)
 	if err != nil {

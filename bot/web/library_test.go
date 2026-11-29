@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,7 +97,7 @@ func (f *fakeLibrary) Cancel(ctx context.Context, id uint) (bool, error) {
 }
 
 func (f *fakeLibrary) Enqueue(ctx context.Context, req library.Request) (*db.DownloadJobModel, error) {
-	job := &db.DownloadJobModel{Platform: req.Platform, TrackID: req.TrackID, Quality: req.Quality.String(), State: db.DownloadJobQueued}
+	job := &db.DownloadJobModel{Platform: req.Platform, TrackID: req.TrackID, Quality: req.Quality.String(), State: db.DownloadJobQueued, Title: req.Title, Artist: req.Artist}
 	if err := f.store.CreateDownloadJob(ctx, job); err != nil {
 		return nil, err
 	}
@@ -119,7 +120,11 @@ func (f *fakeLibrary) run(job *db.DownloadJobModel) {
 		}
 	}
 	total := int64(len(f.audio))
-	f.emit(job, total/2, total, "")
+	// Back-to-back progress, as a fast download produces: all of it must
+	// reach SSE clients (the hub adds no time throttle of its own).
+	for i := int64(1); i <= 4; i++ {
+		f.emit(job, total*i/4, total, "")
+	}
 	time.Sleep(20 * time.Millisecond)
 
 	row, err := f.addTrack(job.Platform, job.TrackID, "Song "+job.TrackID)
@@ -172,6 +177,15 @@ type fakePlaylistPlatform struct {
 	// failPages makes every request past the first page fail.
 	failPages bool
 	calls     int
+	// withAlbums gives tracks an album id (two albums alternating) but no
+	// artwork, and the playlist a cover, to exercise cover filling.
+	withAlbums  bool
+	albumLookup atomic.Int32
+}
+
+func (p *fakePlaylistPlatform) GetAlbum(_ context.Context, id string) (*platform.Album, error) {
+	p.albumLookup.Add(1)
+	return &platform.Album{ID: id, Title: "Album " + id, CoverURL: "https://img.fake/" + id + ".jpg"}, nil
 }
 
 func (p *fakePlaylistPlatform) MatchPlaylistURL(raw string) (string, bool) {
@@ -198,11 +212,17 @@ func (p *fakePlaylistPlatform) GetPlaylist(ctx context.Context, id string) (*pla
 		limit = 2
 	}
 	pl := &platform.Playlist{ID: id, Platform: p.name, Title: "Mix " + id, TrackCount: p.total}
+	if p.withAlbums {
+		pl.CoverURL = "https://img.fake/playlist.jpg"
+	}
 	for i := offset; i < p.total && i < offset+limit; i++ {
 		pl.Tracks = append(pl.Tracks, platform.Track{
 			ID: fmt.Sprintf("t%d", i+1), Platform: p.name, Title: fmt.Sprintf("Track %d", i+1),
 			Artists: []platform.Artist{{Name: "Artist"}}, Duration: 3 * time.Minute,
 		})
+		if p.withAlbums {
+			pl.Tracks[len(pl.Tracks)-1].Album = &platform.Album{ID: fmt.Sprintf("al%d", i%2+1), Title: "A"}
+		}
 	}
 	return pl, nil
 }
@@ -350,7 +370,7 @@ func TestDownloadEnqueueStreamsSSEToCompletion(t *testing.T) {
 	for _, e := range got {
 		types = append(types, eventType(t, e))
 	}
-	want := []string{"job.queued", "job.started", "job.progress", "job.done", "library.added"}
+	want := []string{"job.queued", "job.started", "job.progress", "job.progress", "job.progress", "job.progress", "job.done", "library.added"}
 	if strings.Join(types, ",") != strings.Join(want, ",") {
 		t.Fatalf("event types = %v, want %v", types, want)
 	}
@@ -360,23 +380,30 @@ func TestDownloadEnqueueStreamsSSEToCompletion(t *testing.T) {
 	var done struct {
 		Job downloadJobDTO `json:"job"`
 	}
-	decodeInto(t, got[3].Data, &done)
+	decodeInto(t, got[6].Data, &done)
 	if done.Job.ID != job.ID || done.Job.Status != "done" || done.Job.LibraryTrackID == nil || done.Job.Path != "Artist/Album/Song 42.mp3" {
-		t.Fatalf("done event: %s", got[3].Data)
+		t.Fatalf("done event: %s", got[6].Data)
+	}
+	var p1 struct {
+		Job downloadJobDTO `json:"job"`
+	}
+	decodeInto(t, got[2].Data, &p1)
+	if p1.Job.Progress.Written != int64(len(h.srv.opts.Library.(*fakeLibrary).audio))/4 || p1.Job.Status != "running" {
+		t.Fatalf("first progress event: %s", got[2].Data)
 	}
 	var queued struct {
 		Job downloadJobDTO `json:"job"`
 	}
 	decodeInto(t, got[0].Data, &queued)
-	if got[0].Event != "job" || got[4].Event != "library" {
-		t.Fatalf("event names: %q %q", got[0].Event, got[4].Event)
+	if got[0].Event != "job" || got[7].Event != "library" {
+		t.Fatalf("event names: %q %q", got[0].Event, got[7].Event)
 	}
 
 	// Last-Event-ID replays what came after the given id.
-	replay := h.do("GET", "/api/events", nil, map[string]string{apiKeyHeader: testAPIKey, "Last-Event-ID": got[2].ID}, nil)
+	replay := h.do("GET", "/api/events", nil, map[string]string{apiKeyHeader: testAPIKey, "Last-Event-ID": got[5].ID}, nil)
 	defer replay.Body.Close()
 	again, _ := readSSE(t, replay, 2*time.Second, func(evs []sseEventRecord) bool { return len(evs) == 2 })
-	if len(again) != 2 || again[0].ID != got[3].ID || again[1].ID != got[4].ID {
+	if len(again) != 2 || again[0].ID != got[6].ID || again[1].ID != got[7].ID {
 		t.Fatalf("replay = %+v", again)
 	}
 

@@ -51,6 +51,7 @@ type DataStore interface {
 	ListPlaylists(ctx context.Context) ([]db.PlaylistSummary, error)
 	GetPlaylistSummary(ctx context.Context, id uint) (*db.PlaylistSummary, error)
 	ListPlaylistItems(ctx context.Context, playlistID uint) ([]db.PlaylistItemModel, error)
+	PlaylistIDsContaining(ctx context.Context, platformName, trackID string) ([]uint, error)
 	AddPlaylistItems(ctx context.Context, playlistID uint, items []db.PlaylistItemModel, position *int) error
 	DeletePlaylistItem(ctx context.Context, playlistID, itemID uint) (bool, error)
 	ReorderPlaylistItems(ctx context.Context, playlistID uint, itemIDs []uint) error

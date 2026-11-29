@@ -69,7 +69,7 @@ func TestTrackRelPath(t *testing.T) {
 			name: "missing everything",
 			md:   Metadata{},
 			ext:  "",
-			want: "Unknown Artist/Unknown Album/Untitled.mp3",
+			want: "未知歌手/未知专辑/未知歌曲.mp3",
 		},
 		{
 			name: "sanitize separators and reserved chars",
@@ -81,7 +81,7 @@ func TestTrackRelPath(t *testing.T) {
 			name: "dot components cannot traverse",
 			md:   Metadata{Title: "..", AlbumArtist: "..", Album: ".hidden.", TrackNumber: 0},
 			ext:  "mp3",
-			want: "Unknown Artist/hidden/Untitled.mp3",
+			want: "未知歌手/hidden/未知歌曲.mp3",
 		},
 		{
 			name: "control characters dropped",

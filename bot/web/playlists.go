@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/liuran001/MusicBot-Go/bot/db"
@@ -415,6 +416,104 @@ func (s *Server) fetchCollection(ctx context.Context, platName, collectionID str
 	return first, tracks, len(tracks) >= want, nil
 }
 
+const (
+	maxCoverAlbumLookups = 30
+	coverLookupBudget    = 20 * time.Second
+)
+
+func trackHasCover(t *platform.Track) bool {
+	return strings.TrimSpace(t.CoverURL) != "" || (t.Album != nil && strings.TrimSpace(t.Album.CoverURL) != "")
+}
+
+// fillCovers gives tracks without artwork a cover_url: the collection's own
+// cover when the collection is an album (album tracks often carry only the
+// album id), otherwise the cover of each track's album looked up once per
+// album (bounded).
+func (s *Server) fillCovers(ctx context.Context, platName, collectionID string, src *platform.Playlist, tracks []platform.Track) {
+	var missing []int
+	for i := range tracks {
+		if !trackHasCover(&tracks[i]) {
+			missing = append(missing, i)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	if src != nil && strings.TrimSpace(src.CoverURL) != "" && isAlbumCollection(collectionID, tracks) {
+		for _, i := range missing {
+			tracks[i].CoverURL = src.CoverURL
+		}
+		return
+	}
+	plat := s.opts.Platforms.Get(platName)
+	if plat == nil {
+		return
+	}
+	albums := map[string]string{}
+	var order []string
+	for _, i := range missing {
+		if a := tracks[i].Album; a != nil && strings.TrimSpace(a.ID) != "" {
+			if _, seen := albums[a.ID]; !seen && len(order) < maxCoverAlbumLookups {
+				albums[a.ID] = ""
+				order = append(order, a.ID)
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, coverLookupBudget)
+	defer cancel()
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for _, id := range order {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			actx, acancel := context.WithTimeout(ctx, 5*time.Second)
+			defer acancel()
+			if album, err := plat.GetAlbum(actx, id); err == nil && album != nil && album.CoverURL != "" {
+				mu.Lock()
+				albums[id] = album.CoverURL
+				mu.Unlock()
+			}
+		}(id)
+	}
+	wg.Wait()
+	for _, i := range missing {
+		if a := tracks[i].Album; a != nil {
+			if url := albums[a.ID]; url != "" {
+				tracks[i].CoverURL = url
+			}
+		}
+	}
+}
+
+// isAlbumCollection reports whether a collection is one album: the id says
+// so (kuwo's "album:" prefix) or every track names the same album id.
+func isAlbumCollection(collectionID string, tracks []platform.Track) bool {
+	if strings.HasPrefix(collectionID, "album:") {
+		return true
+	}
+	albumID := ""
+	for i := range tracks {
+		a := tracks[i].Album
+		if a == nil || strings.TrimSpace(a.ID) == "" {
+			return false
+		}
+		if albumID == "" {
+			albumID = a.ID
+		} else if a.ID != albumID {
+			return false
+		}
+	}
+	return albumID != ""
+}
+
 func (s *Server) handlePlaylistImport(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		URL  string  `json:"url"`
@@ -439,6 +538,7 @@ func (s *Server) handlePlaylistImport(w http.ResponseWriter, r *http.Request) {
 		writePlatformError(w, err)
 		return
 	}
+	s.fillCovers(r.Context(), platName, collectionID, src, tracks)
 	name := strings.TrimSpace(src.Title)
 	if body.Name != nil && strings.TrimSpace(*body.Name) != "" {
 		name = strings.TrimSpace(*body.Name)
@@ -491,6 +591,7 @@ func (s *Server) handlePlaylistSync(w http.ResponseWriter, r *http.Request) {
 		writePlatformError(w, err)
 		return
 	}
+	s.fillCovers(r.Context(), p.SourcePlatform, p.SourceID, src, tracks)
 	existing, err := s.opts.Data.ListPlaylistItems(r.Context(), p.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", err.Error())
@@ -606,12 +707,7 @@ func (s *Server) rememberTrackDTO(platName, trackID string, t trackDTO) {
 	if t.Album != nil {
 		m.Album = t.Album.Title
 	}
-	s.trackMetaMu.Lock()
-	if len(s.trackMeta) >= maxTrackMeta {
-		clear(s.trackMeta)
-	}
-	s.trackMeta[trackMetaKey(platName, trackID)] = m
-	s.trackMetaMu.Unlock()
+	s.setTrackMeta(platName, trackID, m)
 }
 
 // buildM3U8 renders the downloaded items of a playlist with paths relative to

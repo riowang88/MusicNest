@@ -243,3 +243,67 @@ func waitState(t *testing.T, env *testEnv, id uint, state string) {
 	}
 	t.Fatalf("job %d never reached %s", id, state)
 }
+
+func TestProgressEmittedByByteStepWithinTimeGap(t *testing.T) {
+	src := &fakePlatform{name: "netease", tracks: map[string]*platform.Track{"1": sampleTrack("netease", "1")}}
+	env := newTestEnv(t, src)
+	// A download that finishes well inside one time gap: only the byte step
+	// (2%) can produce intermediate events.
+	env.svc.progressGap = time.Hour
+	env.prep.total = 10_000
+	env.prep.steps = 200 // 0.5% per callback
+	ch, unsub := env.svc.Subscribe(1024)
+	defer unsub()
+
+	job, err := env.svc.Enqueue(context.Background(), Request{Platform: "netease", TrackID: "1", Quality: platform.QualityHigh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var progress []Event
+	for _, e := range collect(t, ch, job.ID) {
+		if e.State == JobRunning && e.Total > 0 {
+			progress = append(progress, e)
+		}
+	}
+	// First callback, then every 2% (4 callbacks): ~50 events, final included.
+	if len(progress) < 45 || len(progress) > 55 {
+		t.Fatalf("progress events = %d, want ~50", len(progress))
+	}
+	if last := progress[len(progress)-1]; last.Written != 10_000 {
+		t.Fatalf("final progress = %+v", last)
+	}
+	for i := 1; i < len(progress); i++ {
+		if progress[i].Written <= progress[i-1].Written {
+			t.Fatalf("progress not increasing at %d: %d <= %d", i, progress[i].Written, progress[i-1].Written)
+		}
+	}
+}
+
+func TestEnqueueStoresTitleAndFailedJobKeepsIt(t *testing.T) {
+	src := &fakePlatform{name: "netease", tracks: map[string]*platform.Track{"1": sampleTrack("netease", "1")}}
+	env := newTestEnv(t, src)
+	env.prep.err = errors.New("platform: content unavailable")
+	ch, unsub := env.svc.Subscribe(0)
+	defer unsub()
+
+	job, err := env.svc.Enqueue(context.Background(), Request{Platform: "netease", TrackID: "1", Quality: platform.QualityHigh, Title: " 十年 ", Artist: "陈奕迅"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Title != "十年" || job.Artist != "陈奕迅" {
+		t.Fatalf("enqueued row = %+v", job)
+	}
+	collect(t, ch, job.ID)
+	row, _ := env.svc.Job(context.Background(), job.ID)
+	if row.State != db.DownloadJobFailed || row.Title != "十年" || row.Artist != "陈奕迅" {
+		t.Fatalf("failed row lost title: %+v", row)
+	}
+
+	// Without caller metadata the worker looks the track up before failing.
+	job2, _ := env.svc.Enqueue(context.Background(), Request{Platform: "netease", TrackID: "1", Quality: platform.QualityHigh})
+	collect(t, ch, job2.ID)
+	row2, _ := env.svc.Job(context.Background(), job2.ID)
+	if row2.State != db.DownloadJobFailed || row2.Title != "Song: One?" || row2.Artist != "Alice, Bob" {
+		t.Fatalf("failed row without caller metadata = %+v", row2)
+	}
+}

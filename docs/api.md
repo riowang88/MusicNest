@@ -45,7 +45,7 @@
 
 ### 1.4 登录限速
 
-- 按客户端 IP（`RemoteAddr`，不信任 `X-Forwarded-For`）计数：15 分钟内失败 5 次后，该 IP 的登录请求在窗口结束前一律返回 `429 rate_limited`，带 `Retry-After`（秒）；响应体顶层同时带 `retry_after_seconds`（整数秒，与头一致；另有同值别名 `retry_after`，当前前端读的是它）。成功登录清零该 IP 的计数。
+- 按客户端 IP（`RemoteAddr`，不信任 `X-Forwarded-For`）计数：15 分钟内失败 5 次后，该 IP 的登录请求在窗口结束前一律返回 `429 rate_limited`，带 `Retry-After`（秒）；响应体顶层同时带 `retry_after_seconds`（整数秒，与头一致）。成功登录清零该 IP 的计数。
 - 放在反向代理后时所有客户端共用代理 IP 的计数，限速会更严，这是有意的保守行为。
 
 ### 1.5 审计
@@ -186,7 +186,7 @@
 失败 → `401 invalid_credentials`；限速 → `429 rate_limited`：
 
 ```json
-{ "error": { "code": "rate_limited", "message": "..." }, "retry_after_seconds": 840, "retry_after": 840 }
+{ "error": { "code": "rate_limited", "message": "..." }, "retry_after_seconds": 840 }
 ```
 
 ### `POST /api/auth/logout` — 会话 + CSRF
@@ -367,7 +367,7 @@
   | `canceled` | 用户取消 | — |
 
   （此前所有失败都是 `download_failed`；该值不再出现。）
-- `title` / `artist` / `album` 在排队时来自平台元数据（异步获取，刚创建时可能为空串），完成后来自库内记录；`path`（相对 `LibraryDir`）只在完成后出现。
+- `title` / `artist` 在建任务时就写入任务记录（来自搜索/歌单快照缓存，没有则同步查一次平台，最多 5 秒；仍拿不到时由下载线程开始前补查），因此排队、失败的任务重启后也有标题；完成后改用库内记录。`album` 来自缓存或库内记录，可能为空串；`path`（相对 `LibraryDir`）只在完成后出现。
 - `progress.total` 未知时为 0。
 
 ### `POST /api/downloads` — listener + CSRF
@@ -421,9 +421,9 @@ data: {"type":"library.added","track":{...LibraryTrack...}}
 
 | event | data.type | 说明 |
 |---|---|---|
-| `job` | `job.queued` `job.started` `job.progress` `job.done` `job.failed` `job.canceled` | 下载任务状态变化，`data.job` 为 DownloadJob；`job.progress` 每任务最多每 500ms 一条（100% 那条总会发）；`job.done` 也用于 `skipped` |
+| `job` | `job.queued` `job.started` `job.progress` `job.done` `job.failed` `job.canceled` | 下载任务状态变化，`data.job` 为 DownloadJob；`job.progress` 每任务每 250ms 或每多下载 2% 发一条（取先到者，首条和 100% 那条总会发；底层下载器单线程模式本身每 500ms 才回调一次，所以慢速单线程下载约 2 条/秒）；`job.done` 也用于 `skipped` |
 | `library` | `library.added` `library.updated` `library.removed` | 音乐库变化，`data.track` 为 LibraryTrack；`updated` = 音质升级替换 |
-| `playlist` | `playlist.updated` | 歌单改名、增删条目、排序、同步后发，`data.playlist` 为 Playlist（整单下载的进度看 `job` 事件） |
+| `playlist` | `playlist.updated` | 歌单改名、增删条目、排序、同步后发；某曲目下载完成（新下载或升级）时，对包含它的每个歌单各发一条（`downloaded_count` 已更新）。`data.playlist` 为 Playlist |
 
 ---
 
@@ -583,6 +583,7 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 - 链接识别用各平台的歌单匹配器（`pipeline.MatchPlaylistURL`）；酷我等平台的专辑链接也走这里。不认识的链接 → `404 not_found`。
 - 按平台给的总数分页拉全（每页大小取第一页的条数，最多 2000 首，总耗时上限 2 分钟，每页失败重试 3 次）。仍拉不全时照样建歌单，`incomplete: true`，`source_track_count` 为平台报的总数。实测：酷我 464 首的专辑在第 238 首处持续返回 HTTP 504。
 - `name` 缺省用平台歌单名。
+- 条目快照里缺封面的曲目会补 `cover_url`：专辑型合集（如酷我 `album:` 链接，或所有曲目同属一张专辑）用合集封面；普通歌单按曲目所属专辑查一次专辑封面（每次最多 30 张专辑、总共 20 秒）。sync 时同样补，旧歌单同步一次即可补齐。
 
 ### `POST /api/playlists/{id}/sync` — listener + CSRF
 
