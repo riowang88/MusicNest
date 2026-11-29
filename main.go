@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -72,8 +73,13 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Failed to write config file: %v\n", err)
 		os.Exit(1)
 	} else if created {
-		fmt.Fprintf(os.Stderr, "未找到配置文件，已生成默认配置: %s\n请填写 BOT_TOKEN 等必填项后重新启动。\n", *configPath)
-		os.Exit(0)
+		if strings.TrimSpace(os.Getenv(config.EnvName("WebListenAddr"))) == "" {
+			fmt.Fprintf(os.Stderr, "未找到配置文件，已生成默认配置: %s\n请填写 BOT_TOKEN（或设置 WebListenAddr 以仅运行 Web/API）后重新启动。\n", *configPath)
+			os.Exit(0)
+		}
+		// Web/API-only deployments configured purely via MUSICBOT_* env vars
+		// can start straight away on the generated template.
+		fmt.Fprintf(os.Stderr, "未找到配置文件，已生成默认配置: %s（已通过环境变量启用 Web/API，继续启动）\n", *configPath)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

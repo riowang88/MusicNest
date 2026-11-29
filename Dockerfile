@@ -137,6 +137,8 @@ RUN mkdir -p /app/workdir
 # 需要 FairPlay wrapper，它作为独立服务运行（见 docker-compose.yml）——需要
 # --privileged + 安卓 userland 以及它自己的 Apple ID 登录，因此特意不打包进本镜像。
 # 在 config.ini 中用 `wrapper_host = wrapper` 让 bot 指向它。
+# Web/API 默认端口（需设置 WebListenAddr，例如 MUSICBOT_WEBLISTENADDR=:8080）。
+EXPOSE 8080
 ENTRYPOINT ["/app/MusicNest"]
 CMD ["-c", "/app/config.ini"]
 

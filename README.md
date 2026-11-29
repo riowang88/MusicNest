@@ -93,14 +93,21 @@ docker run -d \
 使用仓库自带的 `docker-compose.yml` 运行：
 
 ```bash
-# 1. 准备配置文件
-mkdir -p docker-data
+# 1. 准备目录与配置文件（目录需预先创建，否则 Docker 会以 root 创建导致容器无写权限）
+mkdir -p docker-data music
 cp config_example.ini docker-data/config.ini
 # 编辑 docker-data/config.ini
 
 # 2. 启动服务
 docker compose up -d
 ```
+
+Compose 默认：
+
+- 以 `PUID:PGID`（默认 `1000:1000`，可在 `.env` 中设置）运行，音乐库文件属主即为该用户。从旧版本（root 运行）升级时先执行 `sudo chown -R 1000:1000 ./docker-data ./music`。
+- 映射 `8080` 端口，并通过 `MUSICBOT_WEBLISTENADDR=:8080` 开启 Web/API 监听。
+- 挂载 `./music` 到容器内 `/music` 作为音乐库（`MUSICBOT_LIBRARYDIR=/music`）。
+- 文件末尾附有注释掉的 Navidrome 服务，只读共享同一个 `/music`，按需取消注释即可。
 
 #### 方式 C：裸机编译运行
 
@@ -123,7 +130,7 @@ cp config_example.ini config.ini
 复制 `config_example.ini` 为 `config.ini`，核心配置项如下：
 
 ```ini
-BOT_TOKEN = YOUR_BOT_TOKEN        # 必填，从 @BotFather 获取
+BOT_TOKEN = YOUR_BOT_TOKEN        # 启用 Telegram 时必填，从 @BotFather 获取；仅 Web/API 模式可留空
 BotAdmin  = 123456789             # 管理员 Telegram 账号 ID（多个用英文逗号分隔）
 EnableRecognize = true            # 是否启用听歌识曲功能（不需要可设为 false）
 ```
@@ -144,6 +151,29 @@ media_user_token = YOUR_TOKEN     # Apple Music Web 凭证（AAC 256k 即开即�
 sp_dc    = YOUR_SP_DC_COOKIE      # Spotify 账号 Cookie
 wvd_path = /path/to/device.wvd    # Widevine L3 设备私钥文件路径
 ```
+
+#### 仅 Web/API 模式（不使用 Telegram）
+
+Telegram 是可选的：`BOT_TOKEN` 留空（或保留模板占位值 `YOUR_BOT_TOKEN`）并设置 `WebListenAddr` 时，程序只运行 Web/API，不创建任何 Telegram 连接。两者都未配置时启动会报错。首次启动未找到配置文件时，如果已通过环境变量设置了 `MUSICBOT_WEBLISTENADDR`，程序会生成默认配置后直接继续启动。
+
+#### MusicNest 新增配置项
+
+下列配置项均可写在 `config.ini` 顶层，也可用环境变量 `MUSICBOT_<KEY 全大写>` 覆盖；**环境变量优先于配置文件**，设置为空字符串可清空文件中的值。
+
+| 配置项 | 环境变量 | 默认值 | 说明 |
+|---|---|---|---|
+| `WebListenAddr` | `MUSICBOT_WEBLISTENADDR` | 空（关闭） | Web/API 监听地址，`host:port` 格式，如 `:8080`；设置后 `BOT_TOKEN` 可选 |
+| `AdminPasswordHash` | `MUSICBOT_ADMINPASSWORDHASH` | 空 | 管理员密码的 bcrypt 哈希，不要填明文 |
+| `ListenerPassword` | `MUSICBOT_LISTENERPASSWORD` | 空 | 听众登录密码 |
+| `ListenerAPIKey` | `MUSICBOT_LISTENERAPIKEY` | 空 | 听众 API Key，只能访问听众接口 |
+| `OnlinePlayQuality` | `MUSICBOT_ONLINEPLAYQUALITY` | `high` | 在线播放音质：`standard` / `high` / `lossless` / `hires` |
+| `WebDefaultQuality` | `MUSICBOT_WEBDEFAULTQUALITY` | `lossless` | Web 端下载入库的默认音质，取值同上 |
+| `LibraryDir` | `MUSICBOT_LIBRARYDIR` | `./music` | 音乐库目录；**不能位于 `CacheDir` 之内**（缓存清理会删除整个 `CacheDir`），否则启动失败 |
+| `LibraryWriteLRC` | `MUSICBOT_LIBRARYWRITELRC` | `true` | 入库时是否写 `.lrc` 歌词文件 |
+| `LibraryLRCTranslation` | `MUSICBOT_LIBRARYLRCTRANSLATION` | `false` | `.lrc` 是否合并翻译歌词 |
+| `LibraryConcurrency` | `MUSICBOT_LIBRARYCONCURRENCY` | `2` | 入库下载任务并发数，必须大于 0 |
+
+> 注：以上是配置层面的准备，Web 服务与音乐库功能将在后续版本提供。旧有配置项仍沿用 `MUSIC163BOT_<KEY>` 环境变量（仅在配置文件未设置该项时生效）。
 
 > **提示**：
 > - 完整配置字段（并发度、缓存周期、限流阈值、网络代理等）请参阅 `config_example.ini` 中的详细注释。
