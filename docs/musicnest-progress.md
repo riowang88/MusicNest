@@ -55,7 +55,22 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - 权限：bcrypt admin 密码 → HttpOnly SameSite=Lax 会话（DB 只存 token 的 SHA-256）+ CSRF；`ListenerPassword` 给 listener 会话；`ListenerAPIKey` 只给 listener 权限；登录失败限速返回 429。`-hash-password` 从 stdin 生成 bcrypt。
   - 合并时调整：先启动 library 再启动 web，便于 3b 的 handler 依赖 `App.Library`。
   - 验证：httptest 覆盖 401 / 403 / CSRF / 429 / cookie 不泄露 / 302 / 206；合并后实跑：无 token 启动，未登录 401，admin 登录返回 csrf_token，酷我搜索正常，酷我播放代理 206、首字节 `ID3`，SIGTERM 正常退出。会话分支另测过：酷狗 302 直链，Apple Music 409。
-  - 已知缺口：网易匿名不可用（插件把占位 `YOUR_MUSIC_U_COOKIE` 当成真 cookie；清空后 song URL 接口解析报错）；千千 CDN 403；settings 热更新用 viper `Set`，有并发读竞争；不信任 `X-Forwarded-For`，反代后限速按反代 IP 共享；web 有自己的 `pipeline.Fetcher`，没和 Telegram / library 共用。
+  - 已知缺口：网易匿名不可用（插件把占位 `YOUR_MUSIC_U_COOKIE` 当成真 cookie；清空后 song URL 接口解析报错）；千千 CDN 403；settings 热更新用 viper `Set`，有并发读竞争；不信任 `X-Forwarded-For`，反代后限速按反代 IP 共享。（web 自建 Fetcher 的问题已在 3b 修复。）
+- [x] **Phase 3b 库 / 歌单 / SSE / quick**（合并于 `ac1dd0a` 之后的 merge commit）：
+  - 下载任务 CRUD 和 retry；`/api/events` SSE（`Last-Event-ID` 回放最近 256 条，25s 心跳，`X-Accel-Buffering: no`）。
+  - 库：list / get / stream / cover / lyrics，delete 仅 admin；全部经 `AbsPath`，`..`、绝对路径、`.incoming`、越界软链一律 403。
+  - `/api/play` 优先返回本地文件；新增在线歌词 `/api/lyrics/{p}/{id}`。
+  - 歌单：表在 `bot/db/playlist_models.go`；支持导入歌单 / 专辑链接、同步、整单下载、导出 m3u8 到 `LibraryDir/Playlists/`（相对路径）。分页取不全时标 `incomplete: true`，这种情况下同步不删条目。
+  - `/api/quick`：play 返回带 `?key=` 的 302，或 `format=json`；download 加入队列。优先命中库内曲目，再取第一个能播的搜索结果。
+  - library、web、Telegram 共用同一个 `pipeline.Fetcher`；README 新增「Web / API」章节。
+  - 验证：httptest 全覆盖，web 测试 `-race` 连跑 5 次通过；无 token 实跑酷我：SSE 走完 queued → done → library.added，库内 206；导入 15 首专辑后整单下载，4 首成功、11 首是付费曲失败，m3u8 的 4 行都指向真实文件；挂着 SSE 时 SIGTERM，0.11s 退出。
+  - 未验证：xiaomusic、真实音箱、快捷指令（xiaomusic 仓库已于 2026-06 归档，文档未提读 m3u8）。
+- [x] **Phase 4 前端**（合并，`web/` + `bot/web/static.go`）：
+  - 原生 ES modules，按内容哈希做版本化资源路径；SPA 回退，不吞 `/api/`；黑白两肤跟随系统，手动切换存 localStorage；PWA（SW 只缓存页面外壳）。
+  - 验证：浏览器实测登录、酷我搜索、在线播放（currentTime 推进，NAS 代理模式）、两套皮肤、375px 宽度、admin 页面、listener 看不到管理入口、401 跳登录；headless Chrome 验证 SW 和离线外壳。截图在 `docs/screenshots/`。
+  - 限制：局域网 http（非 localhost）下浏览器不开放 Service Worker，PWA 安装和离线外壳不可用，页面本身正常。
+- [ ] **集成收尾（进行中）**：前端对接 3b 真实接口并在浏览器跑通全流程；后端补 `MUSICBOT_DEFAULTPLATFORM` 环境变量覆盖、`play?resolve=1`、429 响应体带 retry_after、库 artists/albums 聚合、下载 `error_code`、清洗 B站检查返回的上游 HTML。
+- [ ] **网易匿名修复（进行中）**：本机 IP 触发网易风控 `-462`，仍在取证。
 
 ## 待办（按顺序）
 
