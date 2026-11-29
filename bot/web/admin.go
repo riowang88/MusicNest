@@ -66,6 +66,12 @@ type accountDTO struct {
 	SupportedLogins []string          `json:"supported_logins"`
 	SupportsQR      bool              `json:"supports_qr"`
 	CookieGuide     *cookieGuide      `json:"cookie_guide"`
+	View            accountView       `json:"view"`
+	// CheckedAt is when the status was probed; Refreshing means a background
+	// probe is running and the page should fetch this card again.
+	CheckedAt   *time.Time `json:"checked_at"`
+	CheckMillis int64      `json:"check_ms,omitempty"`
+	Refreshing  bool       `json:"refreshing"`
 }
 
 // credentialPairPattern matches "name=value" / "name: value" pairs whose name
@@ -137,7 +143,27 @@ func (s *Server) redact(name, text string, extra ...string) string {
 	return sanitizeUpstreamText(credentialPairPattern.ReplaceAllString(text, "$1$2[redacted]"))
 }
 
+// redactLines redacts a multi-line plugin summary line by line, so the line
+// structure survives (redact collapses whitespace) and the card view can
+// still split it into key/value pairs.
+func (s *Server) redactLines(name, text string) string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if r := s.redact(name, line); strings.TrimSpace(r) != "" {
+			out = append(out, r)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// buildAccount returns the account with a freshly probed status (after an
+// import, QR login or check).
 func (s *Server) buildAccount(ctx context.Context, name string) accountDTO {
+	return s.buildAccountMode(ctx, name, statusForce)
+}
+
+func (s *Server) buildAccountMode(ctx context.Context, name string, mode statusMode) accountDTO {
 	plat := s.opts.Platforms.Get(name)
 	meta, _ := s.opts.Platforms.Meta(name)
 	out := accountDTO{
@@ -145,6 +171,7 @@ func (s *Server) buildAccount(ctx context.Context, name string) accountDTO {
 		DisplayName:     meta.DisplayName,
 		Credentials:     []maskedSecret{},
 		SupportedLogins: []string{},
+		View:            accountView{State: "unsupported", Label: "不支持查询", Details: []detailPair{}},
 	}
 	if out.DisplayName == "" {
 		out.DisplayName = name
@@ -177,52 +204,31 @@ func (s *Server) buildAccount(ctx context.Context, name string) accountDTO {
 		out.SupportedLogins = append(out.SupportedLogins, lp.SupportedLoginMethods()...)
 	}
 	if sp, ok := plat.(platform.AccountStatusProvider); ok {
-		cctx, cancel := context.WithTimeout(ctx, accountCallTimeout)
-		st, err := sp.AccountStatus(cctx)
-		cancel()
-		if err != nil {
-			msg := s.redact(name, err.Error())
-			out.StatusError = &msg
-		} else {
-			out.Status = &accountStatusDTO{
-				LoggedIn:      st.LoggedIn,
-				UserID:        st.UserID,
-				Nickname:      s.redact(name, st.Nickname),
-				Summary:       s.redact(name, st.Summary),
-				AuthMode:      st.AuthMode,
-				SessionSource: st.SessionSource,
-				ExpiresAt:     st.ExpiresAt,
-			}
-			if len(out.SupportedLogins) == 0 && len(st.SupportedLogins) > 0 {
-				out.SupportedLogins = append(out.SupportedLogins, st.SupportedLogins...)
+		res, refreshing := s.accountStatus(ctx, name, sp, mode)
+		out.Refreshing = refreshing
+		if res == nil {
+			out.View = accountView{State: "loading", Label: "查询中", Details: []detailPair{}}
+			return out
+		}
+		out.Status, out.StatusError = res.Status, res.StatusErr
+		checked := res.CheckedAt.UTC()
+		out.CheckedAt = &checked
+		out.CheckMillis = res.Duration.Milliseconds()
+		if len(out.SupportedLogins) == 0 && len(res.Supported) > 0 {
+			out.SupportedLogins = append(out.SupportedLogins, res.Supported...)
+		}
+		out.View = s.buildAccountView(ctx, plat, &out)
+		if res.TimedOut {
+			out.View.State, out.View.Label = "timeout", "检查超时"
+			out.View.Health = fmt.Sprintf("状态查询超过 %d 秒，稍后自动重试；下面是上次的结果", int(s.statusCache.timeout.Seconds()))
+			if res.Status == nil && res.StatusErr == nil {
+				out.View.Health = fmt.Sprintf("状态查询超过 %d 秒，稍后自动重试", int(s.statusCache.timeout.Seconds()))
 			}
 		}
+		return out
 	}
+	out.View = s.buildAccountView(ctx, plat, &out)
 	return out
-}
-
-func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
-	accounts := []accountDTO{}
-	if s.opts.Platforms != nil {
-		names := s.opts.Platforms.List()
-		sort.Strings(names)
-		results := make([]accountDTO, len(names))
-		done := make(chan struct{}, len(names))
-		for i, name := range names {
-			go func(i int, name string) {
-				results[i] = s.buildAccount(r.Context(), name)
-				done <- struct{}{}
-			}(i, name)
-		}
-		for range names {
-			<-done
-		}
-		// QR-capable first, then cookie import, then status-only, then
-		// platforms without accounts; name order within each group.
-		sort.SliceStable(results, func(i, j int) bool { return accountGroup(results[i]) < accountGroup(results[j]) })
-		accounts = results
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
 }
 
 func accountGroup(a accountDTO) int {
@@ -269,6 +275,9 @@ func (s *Server) handleAccountCookie(w http.ResponseWriter, r *http.Request) {
 		msg := "没有识别出需要的 Cookie"
 		if len(an.Missing) > 0 {
 			msg = "缺少 " + strings.Join(an.Missing, "、")
+		}
+		if len(an.Warnings) > 0 {
+			msg += "。" + strings.Join(an.Warnings, " ")
 		}
 		s.audit(r, roleAdmin, "account.cookie_import", name, map[string]any{"format": an.Format, "missing": an.Missing}, false)
 		writeErrorWith(w, http.StatusBadRequest, "bad_request", msg, map[string]any{"analysis": an})
@@ -335,6 +344,7 @@ func (s *Server) handleAccountCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "upstream_error", msg)
 		return
 	}
+	s.statusCache.invalidate(name)
 	s.audit(r, roleAdmin, "account.cookie_check", name, map[string]any{"ok": res.OK}, true)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "message": s.redact(name, res.Message)})
 }

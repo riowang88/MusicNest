@@ -89,6 +89,7 @@ type Server struct {
 	client      *http.Client
 	limiter     *loginLimiter
 	qr          *qrManager
+	statusCache *statusCache
 	handler     http.Handler
 
 	secretsMu   sync.Mutex
@@ -119,12 +120,13 @@ func New(opts Options) *Server {
 		client = &http.Client{Transport: transport}
 	}
 	s := &Server{
-		opts:      opts,
-		client:    client,
-		limiter:   newLoginLimiter(5, 15*time.Minute, opts.Now),
-		closing:   make(chan struct{}),
-		qr:        newQRManager(),
-		trackMeta: make(map[string]trackMeta),
+		opts:        opts,
+		client:      client,
+		limiter:     newLoginLimiter(5, 15*time.Minute, opts.Now),
+		closing:     make(chan struct{}),
+		qr:          newQRManager(),
+		statusCache: newStatusCache(),
+		trackMeta:   make(map[string]trackMeta),
 	}
 	s.fetcher.Store(opts.Fetcher)
 	s.events = newEventHub(s)
@@ -283,6 +285,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/playlists/{id}/export", s.require(levelListener, s.needLibrary(s.handlePlaylistExport)))
 
 	mux.HandleFunc("GET /api/admin/accounts", s.require(levelAdmin, s.handleAccounts))
+	mux.HandleFunc("GET /api/admin/accounts/{platform}", s.require(levelAdmin, s.handleAccount))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/cookie", s.require(levelAdmin, s.handleAccountCookie))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/cookie/parse", s.require(levelAdmin, s.handleAccountCookieParse))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/check", s.require(levelAdmin, s.handleAccountCheck))

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/liuran001/MusicBot-Go/bot/platform"
 )
@@ -133,3 +135,27 @@ func containsYouTubeMusicMethod(methods []string, want string) bool {
 }
 
 var _ platform.CookieChecker = (*YouTubeMusicPlatform)(nil)
+
+func TestYouTubeMusicImportCookie(t *testing.T) {
+	c := NewClient("", time.Second, nil)
+	var saved map[string]string
+	c.persistFunc = func(m map[string]string) error { saved = m; return nil }
+	p := NewPlatform(c)
+	res, err := p.ImportCookie(context.Background(), " SID=sidvalue; __Secure-3PAPISID=papisid; LOGIN_INFO=li ")
+	if err != nil || !res.Updated {
+		t.Fatalf("import: %+v %v", res, err)
+	}
+	want := "SID=sidvalue; __Secure-3PAPISID=papisid; LOGIN_INFO=li"
+	if c.Cookie() != want || saved["cookie"] != want {
+		t.Fatalf("cookie = %q, saved = %v", c.Cookie(), saved)
+	}
+	if strings.Contains(res.Message, "sidvalue") {
+		t.Fatalf("message leaks value: %q", res.Message)
+	}
+	if _, err := p.ImportCookie(context.Background(), "   "); err == nil {
+		t.Fatal("empty cookie accepted")
+	}
+	if !slices.Contains(p.SupportedLoginMethods(), "cookie") {
+		t.Fatal("cookie login not advertised")
+	}
+}

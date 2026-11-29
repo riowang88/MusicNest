@@ -20,7 +20,47 @@ type spotifyAudioProbeSource interface {
 }
 
 func (p *SpotifyPlatform) SupportedLoginMethods() []string {
-	return []string{"status", "check"}
+	return []string{"cookie", "status", "check"}
+}
+
+type spotifyCookieSetter interface {
+	SetCookie(spDC string)
+}
+
+// ImportCookie stores a new sp_dc (the open.spotify.com web-player session
+// cookie the native download path uses), applies it immediately and saves it
+// to the plugin config. raw is the bare sp_dc value; "sp_dc=..." also works.
+func (p *SpotifyPlatform) ImportCookie(ctx context.Context, raw string) (platform.CookieImportResult, error) {
+	if p == nil || p.client == nil {
+		return platform.CookieImportResult{}, fmt.Errorf("spotify plugin unavailable")
+	}
+	v := strings.Trim(strings.TrimSpace(raw), "`\"'")
+	v = strings.TrimSpace(strings.TrimPrefix(v, "sp_dc="))
+	if v == "" || strings.ContainsAny(v, " ;\t\n") {
+		return platform.CookieImportResult{}, fmt.Errorf("sp_dc 为空或格式不对")
+	}
+	setter, ok := p.native.(spotifyCookieSetter)
+	if !ok {
+		return platform.CookieImportResult{}, fmt.Errorf("未启用 Spotify 原生下载源")
+	}
+	if p.persist == nil {
+		return platform.CookieImportResult{}, fmt.Errorf("spotify persist func unavailable")
+	}
+	if err := p.persist(map[string]string{"sp_dc": v}); err != nil {
+		return platform.CookieImportResult{}, err
+	}
+	setter.SetCookie(v)
+	message := "Spotify sp_dc 已更新"
+	if src, ok := p.native.(spotifyAudioProbeSource); ok {
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if product, err := src.AccountProduct(cctx); err != nil {
+			message += "\n验证失败: " + formatSpotifyAccountError(err)
+		} else {
+			message += "\n验证通过: 账号=" + formatSpotifyProduct(product)
+		}
+	}
+	return platform.CookieImportResult{Updated: true, Message: message}, nil
 }
 
 func (p *SpotifyPlatform) AccountStatus(ctx context.Context) (platform.AccountStatus, error) {

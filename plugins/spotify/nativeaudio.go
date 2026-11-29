@@ -46,6 +46,13 @@ func (n *nativeSource) Available() bool {
 	return n != nil && n.client != nil && n.client.Configured()
 }
 
+// SetCookie forwards a new sp_dc to the Widevine client.
+func (n *nativeSource) SetCookie(spDC string) {
+	if n != nil && n.client != nil {
+		n.client.SetCookie(spDC)
+	}
+}
+
 func (n *nativeSource) CookieConfigured() bool {
 	return n != nil && n.client != nil && n.client.Configured()
 }

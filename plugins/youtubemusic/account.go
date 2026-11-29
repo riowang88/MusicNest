@@ -13,7 +13,29 @@ import (
 const youtubeMusicCookieCheckVideoID = "dQw4w9WgXcQ"
 
 func (p *YouTubeMusicPlatform) SupportedLoginMethods() []string {
-	return []string{"status", "check"}
+	return []string{"cookie", "status", "check"}
+}
+
+// ImportCookie stores a youtube.com / music.youtube.com cookie string, used
+// from the next request on and saved to the plugin config key the plugin reads
+// at startup (cookie).
+func (p *YouTubeMusicPlatform) ImportCookie(ctx context.Context, raw string) (platform.CookieImportResult, error) {
+	_ = ctx
+	if p == nil || p.client == nil {
+		return platform.CookieImportResult{}, fmt.Errorf("youtube music plugin unavailable")
+	}
+	cookie := strings.TrimSpace(strings.Trim(strings.TrimSpace(raw), "`\"'"))
+	if cookie == "" || !strings.Contains(cookie, "=") {
+		return platform.CookieImportResult{}, fmt.Errorf("cookie empty")
+	}
+	if p.client.persistFunc == nil {
+		return platform.CookieImportResult{}, fmt.Errorf("youtube music persist func unavailable")
+	}
+	if err := p.client.persistFunc(map[string]string{"cookie": cookie}); err != nil {
+		return platform.CookieImportResult{}, err
+	}
+	p.client.SetCookie(cookie)
+	return platform.CookieImportResult{Updated: true, Message: "YouTube Music Cookie 已更新，点「检查」验证下载链路"}, nil
 }
 
 func (p *YouTubeMusicPlatform) AccountStatus(ctx context.Context) (platform.AccountStatus, error) {
@@ -30,12 +52,12 @@ func (p *YouTubeMusicPlatform) AccountStatus(ctx context.Context) (platform.Acco
 		return status, nil
 	}
 
-	hasCookie := strings.TrimSpace(p.client.cookie) != ""
+	hasCookie := strings.TrimSpace(p.client.Cookie()) != ""
 	lines := make([]string, 0, 6)
 	if hasCookie {
 		status.AuthMode = "cookie"
 		lines = append(lines, "- 状态: 已配置 Cookie")
-		if keys := youtubeMusicCookieKeys(p.client.cookie); len(keys) > 0 {
+		if keys := youtubeMusicCookieKeys(p.client.Cookie()); len(keys) > 0 {
 			lines = append(lines, "- Cookie 字段: "+strings.Join(keys, ", "))
 		}
 	} else {
@@ -78,7 +100,7 @@ func (p *YouTubeMusicPlatform) CheckCookie(ctx context.Context) (platform.Cookie
 	}
 
 	mode := "匿名 InnerTube"
-	if strings.TrimSpace(p.client.cookie) != "" {
+	if strings.TrimSpace(p.client.Cookie()) != "" {
 		mode = "Cookie InnerTube"
 	}
 	message := fmt.Sprintf("%s 可用，%s %dk", mode, strings.TrimSpace(info.Format), info.Bitrate)
