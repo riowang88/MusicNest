@@ -15,6 +15,7 @@ import (
 	"github.com/liuran001/MusicBot-Go/bot/dynplugin"
 	"github.com/liuran001/MusicBot-Go/bot/i18n"
 	"github.com/liuran001/MusicBot-Go/bot/id3"
+	"github.com/liuran001/MusicBot-Go/bot/library"
 	logpkg "github.com/liuran001/MusicBot-Go/bot/logger"
 	"github.com/liuran001/MusicBot-Go/bot/platform"
 	platformplugins "github.com/liuran001/MusicBot-Go/bot/platform/plugins"
@@ -48,6 +49,11 @@ type App struct {
 	botHandler               *th.BotHandler
 	musicHandler             *handler.MusicHandler
 	debug                    *debugServer
+	// Built in Start before the Telegram early return so Web-only mode has
+	// them too (see library.go).
+	downloadService *download.DownloadService
+	id3Service      *id3.ID3Service
+	Library         *library.Service
 }
 
 func registerContribution(
@@ -357,6 +363,9 @@ func (a *App) Start(ctx context.Context) error {
 		}
 	}
 
+	a.initMediaServices()
+	a.startLibrary(ctx)
+
 	if a.Telegram == nil {
 		if a.Logger != nil {
 			a.Logger.Info("telegram disabled (no BOT_TOKEN); running in Web/API-only mode", "web_listen_addr", a.Config.GetString("WebListenAddr"))
@@ -382,18 +391,8 @@ func (a *App) Start(ctx context.Context) error {
 		cacheDir = "./cache"
 	}
 
-	proxyAddr := strings.TrimSpace(a.Config.GetString("DownloadProxy"))
-
-	downloadService := download.NewDownloadService(download.DownloadServiceOptions{
-		Timeout:              time.Duration(a.Config.GetInt("DownloadTimeout")) * time.Second,
-		Proxy:                proxyAddr,
-		CheckMD5:             a.Config.GetBool("CheckMD5"),
-		MaxRetries:           a.Config.GetInt("DownloadMaxRetries"),
-		EnableMultipart:      a.Config.GetBool("EnableMultipartDownload"),
-		MultipartConcurrency: a.Config.GetInt("MultipartConcurrency"),
-		MultipartMinSize:     int64(a.Config.GetInt("MultipartMinSizeMB")) * 1024 * 1024,
-	})
-	id3Service := id3.NewID3Service(a.Logger)
+	downloadService := a.downloadService
+	id3Service := a.id3Service
 
 	tagProviders := a.TagProviders
 
@@ -523,6 +522,7 @@ func (a *App) Start(ctx context.Context) error {
 	}
 	musicHandler.Artist = &handler.ArtistHandler{PlatformManager: a.PlatformManager, RateLimiter: rateLimiter, ResourceLimiter: resourceLimiter, Logger: a.Logger}
 	a.musicHandler = musicHandler
+	a.shareLibraryFetcher(musicHandler)
 	musicHandler.StartWorker(ctx)
 
 	settingsHandler := &handler.SettingsHandler{
@@ -1060,6 +1060,8 @@ func (a *App) Shutdown(ctx context.Context) error {
 			}
 		}
 	}
+
+	a.closeLibrary(ctx)
 
 	if a.Pool != nil {
 		if err := a.Pool.Shutdown(ctx); err != nil {
