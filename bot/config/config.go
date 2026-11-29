@@ -52,6 +52,7 @@ func Load(path string) (*Config, error) {
 
 		loadPlugins(cfg, c)
 		loadBotProfiles(cfg, c)
+		applyEnvOverrides(v)
 		if err := c.Validate(); err != nil {
 			return nil, fmt.Errorf("validate config: %w", err)
 		}
@@ -61,6 +62,7 @@ func Load(path string) (*Config, error) {
 		if err := v.ReadInConfig(); err != nil {
 			return nil, fmt.Errorf("read config: %w", err)
 		}
+		applyEnvOverrides(v)
 	}
 
 	c := &Config{
@@ -465,8 +467,8 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config is nil")
 	}
 
-	if strings.TrimSpace(c.GetString("BOT_TOKEN")) == "" {
-		return fmt.Errorf("bot token is required")
+	if strings.TrimSpace(c.GetString("BOT_TOKEN")) == "" && !c.WebEnabled() {
+		return fmt.Errorf("bot token is required unless WebListenAddr is set (Web/API-only mode)")
 	}
 	if strings.TrimSpace(c.GetString("DefaultPlatform")) == "" {
 		return fmt.Errorf("default platform cannot be empty")
@@ -522,6 +524,10 @@ func (c *Config) Validate() error {
 		if _, _, err := net.SplitHostPort(addr); err != nil {
 			return fmt.Errorf("debuglistenaddr must be host:port, got %q: %w", addr, err)
 		}
+	}
+
+	if err := c.validateMusicNest(); err != nil {
+		return err
 	}
 
 	if c.GetBool("EnableMultipartDownload") && c.GetInt("MultipartConcurrency") <= 0 {
@@ -636,6 +642,18 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("AprilFoolsTextPrankProbability", 0.01)
 	v.SetDefault("AprilFoolsTrackHijackProbability", 0.15)
 	v.SetDefault("PluginScriptDir", "./plugins/scripts")
+
+	// MusicNest Web/API and library settings.
+	v.SetDefault("WebListenAddr", "")
+	v.SetDefault("AdminPasswordHash", "")
+	v.SetDefault("ListenerPassword", "")
+	v.SetDefault("ListenerAPIKey", "")
+	v.SetDefault("OnlinePlayQuality", "high")
+	v.SetDefault("WebDefaultQuality", "lossless")
+	v.SetDefault("LibraryDir", "./music")
+	v.SetDefault("LibraryWriteLRC", true)
+	v.SetDefault("LibraryLRCTranslation", false)
+	v.SetDefault("LibraryConcurrency", 2)
 }
 
 // GetString returns a string value.

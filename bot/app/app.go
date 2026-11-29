@@ -117,9 +117,14 @@ func New(ctx context.Context, configPath string, build BuildInfo) (*App, error) 
 	pool := initWorkerPool(conf, log)
 	platformManager, dynManager, adminIDs, pluginTagProviders, adminCommands, pluginSettingDefinitions, recognizeService := initPluginRuntime(ctx, conf, log)
 
-	tele, err := initTelegramBot(conf, log)
-	if err != nil {
-		return nil, err
+	// Telegram is optional: without a usable BOT_TOKEN the app runs Web/API
+	// only (config.Validate already required WebListenAddr in that case).
+	var tele *telegram.Bot
+	if conf.TelegramEnabled() {
+		tele, err = initTelegramBot(conf, log)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return &App{
@@ -350,6 +355,13 @@ func (a *App) Start(ctx context.Context) error {
 				a.Logger.Info("audio recognition service started successfully")
 			}
 		}
+	}
+
+	if a.Telegram == nil {
+		if a.Logger != nil {
+			a.Logger.Info("telegram disabled (no BOT_TOKEN); running in Web/API-only mode", "web_listen_addr", a.Config.GetString("WebListenAddr"))
+		}
+		return nil
 	}
 
 	meCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -651,6 +663,9 @@ func (a *App) Start(ctx context.Context) error {
 // nothing is lost in the common case. StartupBacklogLimit sets the cutoff; 0
 // disables dropping entirely and always replays the queue.
 func (a *App) dropStaleBacklog(ctx context.Context) {
+	if a.Telegram == nil {
+		return
+	}
 	limit := a.Config.GetInt("StartupBacklogLimit")
 	if limit <= 0 {
 		return
@@ -744,6 +759,9 @@ func (a *App) effectiveBotProfile(lang string, f botProfileField, loc *i18n.Loca
 // config overrides and the i18n catalog; langCode is the Telegram
 // language_code to write under (empty = the default table).
 func (a *App) pushBotProfile(ctx context.Context, langCode, profileLang string) {
+	if a.Telegram == nil {
+		return
+	}
 	client := a.Telegram.Client()
 	loc := i18n.For(profileLang)
 
@@ -790,6 +808,9 @@ func (a *App) pushBotProfile(ctx context.Context, langCode, profileLang string) 
 // the [bot_profile.<lang>] config sections, falling back to the embedded i18n
 // catalog (see effectiveBotProfile).
 func (a *App) registerLocalizedCommands(ctx context.Context, enableRecognize bool) {
+	if a.Telegram == nil {
+		return
+	}
 	client := a.Telegram.Client()
 
 	buildCommands := func(loc *i18n.Localizer) []telego.BotCommand {
