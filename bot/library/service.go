@@ -82,6 +82,11 @@ type Request struct {
 	Platform string
 	TrackID  string
 	Quality  platform.Quality
+	// Title and Artist, when known to the caller, are stored on the job row
+	// at enqueue time so queued and failed jobs keep a display name (also
+	// across restarts). The finished job takes the library's values.
+	Title  string
+	Artist string
 }
 
 // Outcome says how a request was satisfied.

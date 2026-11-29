@@ -16,7 +16,6 @@ import (
 const (
 	sseReplaySize      = 256
 	sseClientBuffer    = 256
-	sseProgressGap     = 500 * time.Millisecond
 	defaultSSEKeepAive = 25 * time.Second
 )
 
@@ -42,7 +41,7 @@ type eventHub struct {
 
 	// owned by the reader goroutine
 	started      map[uint]bool
-	lastProgress map[uint]time.Time
+	lastProgress map[uint]int64
 
 	startOnce sync.Once
 }
@@ -53,7 +52,7 @@ func newEventHub(s *Server) *eventHub {
 		keepAlive:    defaultSSEKeepAive,
 		subs:         make(map[int]chan sseEvent),
 		started:      make(map[uint]bool),
-		lastProgress: make(map[uint]time.Time),
+		lastProgress: make(map[uint]int64),
 	}
 }
 
@@ -86,11 +85,13 @@ func (h *eventHub) handleLibraryEvent(ev library.Event) {
 		typ = "job.queued"
 	case library.JobRunning:
 		if h.started[ev.JobID] {
-			now := time.Now()
-			if now.Sub(h.lastProgress[ev.JobID]) < sseProgressGap && !(ev.Total > 0 && ev.Written >= ev.Total) {
-				return
+			// The library already throttles progress (time gap or byte
+			// step); a second time-based throttle here dropped every
+			// intermediate event of downloads shorter than the gap.
+			if ev.Written > 0 && ev.Written == h.lastProgress[ev.JobID] {
+				return // duplicate (e.g. the downloader's final callback twice)
 			}
-			h.lastProgress[ev.JobID] = now
+			h.lastProgress[ev.JobID] = ev.Written
 			typ = "job.progress"
 		} else {
 			h.started[ev.JobID] = true
@@ -143,6 +144,12 @@ func (h *eventHub) handleLibraryEvent(ev library.Event) {
 				ltyp = "library.updated"
 			}
 			h.publish("library", ltyp, map[string]any{"track": toLibraryTrackDTO(row)})
+		}
+		// Playlists holding this track now have one more downloaded item.
+		if ids, err := h.s.opts.Data.PlaylistIDsContaining(ctx, ev.Platform, ev.TrackID); err == nil {
+			for _, id := range ids {
+				h.s.publishPlaylist(ctx, id)
+			}
 		}
 	}
 }

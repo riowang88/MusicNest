@@ -51,6 +51,10 @@ type Event struct {
 	At    time.Time `json:"at"`
 }
 
+// progressStepPercent is the byte progress (percent of the file) that forces
+// a progress event even inside the time gap.
+const progressStepPercent = 2
+
 // ErrClosed is returned by Enqueue after Close.
 var ErrClosed = errors.New("library: service closed")
 
@@ -90,6 +94,8 @@ func (s *Service) Enqueue(ctx context.Context, req Request) (*db.DownloadJobMode
 		TrackID:  req.TrackID,
 		Quality:  req.Quality.String(),
 		State:    db.DownloadJobQueued,
+		Title:    strings.TrimSpace(req.Title),
+		Artist:   strings.TrimSpace(req.Artist),
 	}
 	if err := s.store.CreateDownloadJob(ctx, job); err != nil {
 		return nil, fmt.Errorf("library: create job: %w", err)
@@ -219,6 +225,16 @@ func (s *Service) runJob(id uint) {
 		s.jobsMu.Unlock()
 	}()
 
+	if job.Title == "" {
+		// The caller had no metadata: look it up once so a failed job still
+		// shows what it was. Download reuses the same singleflight fetcher.
+		tctx, tcancel := context.WithTimeout(ctx, 10*time.Second)
+		if t, err := s.fetcher.Load().Track(tctx, s.platforms, job.Platform, job.TrackID); err == nil && t != nil {
+			md := MetadataFromTrack(t)
+			job.Title, job.Artist = md.Title, md.ArtistString()
+		}
+		tcancel()
+	}
 	now := time.Now()
 	job.State, job.StartedAt, job.Error = db.DownloadJobRunning, &now, ""
 	s.saveJob(job)
@@ -227,16 +243,24 @@ func (s *Service) runJob(id uint) {
 	var (
 		progMu      sync.Mutex
 		lastEmit    time.Time
+		lastWritten int64
 		written     int64
 		total       int64
 		progressGap = s.progressGap
 	)
+	// Emit at most every progressGap, but also whenever another
+	// progressStepPercent of the file arrived, so a download that finishes
+	// within one gap still shows intermediate progress. The first and the
+	// final callback always emit.
 	progress := func(w, t int64) {
 		progMu.Lock()
 		written, total = w, t
-		due := time.Since(lastEmit) >= progressGap || (t > 0 && w >= t)
+		due := lastEmit.IsZero() ||
+			time.Since(lastEmit) >= progressGap ||
+			(t > 0 && w >= t) ||
+			(t > 0 && (w-lastWritten)*100 >= t*progressStepPercent)
 		if due {
-			lastEmit = time.Now()
+			lastEmit, lastWritten = time.Now(), w
 		}
 		progMu.Unlock()
 		if due {

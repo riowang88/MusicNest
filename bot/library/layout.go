@@ -8,11 +8,15 @@ import (
 	"github.com/liuran001/MusicBot-Go/bot/pipeline"
 )
 
-// Folder names used when metadata is missing.
+// Names used when metadata is missing. They are Chinese to match the rest of
+// a Chinese-language library. Existing files under the earlier English names
+// ("Unknown Artist" / "Unknown Album" / "Untitled") keep working: rows store
+// their own rel_path, nothing is moved.
 const (
 	VariousArtists = "Various Artists"
-	UnknownArtist  = "Unknown Artist"
-	UnknownAlbum   = "Unknown Album"
+	UnknownArtist  = "未知歌手"
+	UnknownAlbum   = "未知专辑"
+	UnknownTitle   = "未知歌曲"
 	CoverFileName  = "cover.jpg"
 )
 
@@ -71,7 +75,7 @@ func IsMultiDisc(md Metadata) bool {
 func TrackFileBase(md Metadata) string {
 	title := strings.TrimSpace(md.Title)
 	if title == "" {
-		title = "Untitled"
+		title = UnknownTitle
 	}
 	if md.TrackNumber <= 0 {
 		return title
@@ -115,7 +119,7 @@ func trackRelPathWithSuffix(md Metadata, ext, suffix string) string {
 	if suffix != "" {
 		base += " " + suffix
 	}
-	name := SanitizeComponent(base, "Untitled")
+	name := SanitizeComponent(base, UnknownTitle)
 	// Sanitize the extension separately so a long title cannot truncate it away.
 	return filepath.Join(AlbumRelDir(md), name+"."+SanitizeComponent(ext, "mp3"))
 }

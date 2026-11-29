@@ -410,7 +410,7 @@ func TestLoginRateLimit(t *testing.T) {
 		RetryAfter int `json:"retry_after_seconds"`
 	}
 	_ = json.Unmarshal([]byte(body), &limited)
-	if strconv.Itoa(limited.RetryAfter) != resp.Header.Get("Retry-After") || limited.RetryAfter <= 0 {
+	if strconv.Itoa(limited.RetryAfter) != resp.Header.Get("Retry-After") || limited.RetryAfter <= 0 || strings.Contains(body, `"retry_after":`) {
 		t.Fatalf("retry_after_seconds = %d, header %q", limited.RetryAfter, resp.Header.Get("Retry-After"))
 	}
 

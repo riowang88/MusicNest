@@ -212,6 +212,9 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				res.Tracks = append(res.Tracks, toTrackDTO(&tracks[j], name))
+				// Remembered so a download started from this result gets
+				// its title even when the catalog lookup fails (paid tracks).
+				s.rememberTrack(name, tracks[j].ID, &tracks[j])
 			}
 			results[i] = res
 		}(i, name)
@@ -265,6 +268,7 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"platform": platName, "track_id": trackID, "track": nil}
 	if track, err := s.getFetcher().Track(r.Context(), s.opts.Platforms, platName, trackID); err == nil && track != nil {
 		out["track"] = toTrackDTO(track, platName)
+		s.rememberTrack(platName, trackID, track)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -294,6 +294,15 @@ func touchPlaylist(tx *gorm.DB, playlistID uint) error {
 	return tx.Model(&PlaylistModel{}).Where("id = ?", playlistID).Update("updated_at", time.Now()).Error
 }
 
+// PlaylistIDsContaining returns the playlists that hold the source track.
+func (r *Repository) PlaylistIDsContaining(ctx context.Context, platformName, trackID string) ([]uint, error) {
+	var ids []uint
+	err := r.dataDB.WithContext(ctx).Model(&PlaylistItemModel{}).
+		Where("platform = ? AND track_id = ?", platformName, trackID).
+		Distinct().Pluck("playlist_id", &ids).Error
+	return ids, err
+}
+
 // LibraryTrackQuery filters and orders ListLibraryTracksFiltered.
 type LibraryTrackQuery struct {
 	Q      string // whitespace-separated terms; each must match title, artist, album or album artist
