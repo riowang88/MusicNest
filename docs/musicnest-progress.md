@@ -114,6 +114,7 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 - 顺带修复：审计日志里失败的操作以前被记成成功（GORM 跳过了 false 零值）。
 - 验证：httptest 用模拟的平台覆盖开始 → 已扫码 → 成功、过期、取消、listener 被拒（403）、缺 CSRF（403）、响应无凭据、goroutine 回收。实跑：三个平台都生成了真实二维码（会话分支里已解码，确认是平台登录链接），本地 B站 开始 / 查询 / 取消都正常。**真机扫码成功这条路径只有用户能验证。**
 - QQ 音乐插件本身没有扫码，仍只能导入 cookie。
+- 已上线 NAS：PR [riowang88/MusicNest#2](https://github.com/riowang88/MusicNest/pull/2) 合并（`1c58694`），main CI 出镜像后在 NAS 上只重建 musicnest，`/api/health` 显示 `version:1c58694`，重启策略仍是 unless-stopped，之前入库的曲目还在。NAS 上 B站 / 酷狗 / 网易都能生成二维码（状态 waiting），取消返回 200；网易生成二维码这一步没被风控拦。
 
 ### 仍未验证 / 待办
 - 网易：用扫码或导入 MUSIC_U 后，验证搜索、302 直链和下载。
