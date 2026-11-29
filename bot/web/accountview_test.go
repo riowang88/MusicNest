@@ -85,3 +85,28 @@ func TestAccountViewFromRealSummaries(t *testing.T) {
 		t.Fatalf("unsupported view = %+v", v)
 	}
 }
+
+type multiLinePlatform struct {
+	*fakePlatform
+}
+
+func (m *multiLinePlatform) AccountStatus(context.Context) (platform.AccountStatus, error) {
+	return platform.AccountStatus{LoggedIn: true, Nickname: "rio", UserID: "12345678",
+		Summary: "- 状态: 已登录\n- 昵称: rio\n- 会员: 年度大会员\n- Cookie 字段: MUSIC_U=" + storedCookie + ", __csrf"}, nil
+}
+
+// Through buildAccount: redaction must keep the line structure the view parses.
+func TestAccountViewSurvivesRedaction(t *testing.T) {
+	h := newHarness(t)
+	plat := &multiLinePlatform{fakePlatform: &fakePlatform{name: "multi"}}
+	h.srv.opts.Platforms.(*platform.DefaultManager).Register(plat)
+	out := h.srv.buildAccount(context.Background(), "multi")
+	if out.View.Tier != "年度大会员" || len(out.View.Details) != 4 || !strings.Contains(out.Status.Summary, "\n") {
+		t.Fatalf("view = %+v summary = %q", out.View, out.Status.Summary)
+	}
+	for _, d := range out.View.Details {
+		if strings.Contains(d.Value, "SECRETCOOKIEVALUE") {
+			t.Fatalf("detail leaks secret: %+v", d)
+		}
+	}
+}

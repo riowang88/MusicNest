@@ -246,7 +246,7 @@ async function accounts(body) {
       if (a.missing?.length) rows.push(h('div', h('span.danger', '✗ 缺少 '), a.missing.map((n) => h('span.tag.mono', n))));
       if (a.ignored_other_domains) rows.push(h('div.muted', `已忽略其他网站的 ${a.ignored_other_domains} 个 Cookie` + (a.ignored_domains?.length ? `（${a.ignored_domains.join('、')}）` : '')));
       for (const w of a.warnings || []) rows.push(h('div.warn', '⚠ ' + w));
-      if (a.others?.length) rows.push(h('div.muted', `另有 ${a.others.length} 个其他 Cookie 一并导入`));
+      if (a.others?.length) rows.push(h('div.muted', a.value_only ? `另有 ${a.others.length} 个其他 Cookie，不需要，不会保存` : `另有 ${a.others.length} 个其他 Cookie 一并导入`));
       return rows;
     }
 

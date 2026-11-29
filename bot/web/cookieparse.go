@@ -83,9 +83,9 @@ var cookieSpecs = map[string]cookieSpec{
 		// The plugin authenticates against www.douyin.com, so only douyin.com
 		// session cookies work. qishui.com and the 汽水音乐合作平台 (creator
 		// back office) sessions are rejected by douyin with 用户未登录.
-		Domains:  []string{"douyin.com"},
-		Required: [][]string{{"sessionid", "sessionid_ss", "sid_tt", "sid_guard"}},
-		Optional: []string{"uid_tt", "uid_tt_ss", "ttwid", "odin_tt", "msToken", "passport_csrf_token"},
+		Domains:         []string{"douyin.com"},
+		Required:        [][]string{{"sessionid", "sessionid_ss", "sid_tt", "sid_guard"}},
+		Optional:        []string{"uid_tt", "uid_tt_ss", "ttwid", "odin_tt", "msToken", "passport_csrf_token"},
 		WrongDomainHint: "汽水需要抖音（douyin.com）的登录 Cookie；汽水音乐合作平台 / qishui.com 的 Cookie 在抖音接口上无效。请在 music.douyin.com 或 www.douyin.com 扫码登录后再复制。",
 		Guide: cookieGuide{LoginURL: "https://music.douyin.com/", Needed: []string{"sessionid（或 sid_tt / sid_guard）"}, Steps: []string{
 			"电脑浏览器打开 music.douyin.com（汽水音乐网页版）或 www.douyin.com，用抖音 App 扫码登录。不要用「汽水音乐合作平台」/ 创作者后台，那里的 Cookie 无效。",
@@ -288,7 +288,10 @@ type cookieAnalysis struct {
 	// IgnoredDomains lists the other sites (host names, not values).
 	IgnoredDomains []string `json:"ignored_domains"`
 	Warnings       []string `json:"warnings"`
-	OK             bool     `json:"ok"`
+	// ValueOnly: only the required value is handed to the plugin; "others"
+	// are dropped, not imported.
+	ValueOnly bool `json:"value_only"`
+	OK        bool `json:"ok"`
 
 	normalized string // what goes to the plugin; never serialized
 }
@@ -306,6 +309,7 @@ func analyzeCookieInput(platformName, raw string) cookieAnalysis {
 		v := strings.Trim(strings.TrimSpace(raw), "`\"'")
 		switch {
 		case hasSpec && spec.ValueOnly && v != "" && !strings.ContainsAny(v, " \t\n;"):
+			a.ValueOnly = true
 			a.Recognized = append(a.Recognized, spec.Required[0][0])
 			a.normalized, a.OK = v, true
 		case !hasSpec && v != "":
@@ -386,6 +390,7 @@ func analyzeCookieInput(platformName, raw string) cookieAnalysis {
 	}
 
 	if hasSpec && spec.ValueOnly {
+		a.ValueOnly = true
 		a.normalized = strings.TrimSpace(values[spec.Required[0][0]])
 		return a
 	}

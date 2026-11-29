@@ -138,6 +138,20 @@ func (s *Server) redact(name, text string, extra ...string) string {
 	return sanitizeUpstreamText(credentialPairPattern.ReplaceAllString(text, "$1$2[redacted]"))
 }
 
+// redactLines redacts a multi-line plugin summary line by line, so the line
+// structure survives (redact collapses whitespace) and the card view can
+// still split it into key/value pairs.
+func (s *Server) redactLines(name, text string) string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if r := s.redact(name, line); strings.TrimSpace(r) != "" {
+			out = append(out, r)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 func (s *Server) buildAccount(ctx context.Context, name string) accountDTO {
 	plat := s.opts.Platforms.Get(name)
 	meta, _ := s.opts.Platforms.Meta(name)
@@ -190,7 +204,7 @@ func (s *Server) buildAccount(ctx context.Context, name string) accountDTO {
 				LoggedIn:      st.LoggedIn,
 				UserID:        st.UserID,
 				Nickname:      s.redact(name, st.Nickname),
-				Summary:       s.redact(name, st.Summary),
+				Summary:       s.redactLines(name, st.Summary),
 				AuthMode:      st.AuthMode,
 				SessionSource: st.SessionSource,
 				ExpiresAt:     st.ExpiresAt,
