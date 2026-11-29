@@ -33,6 +33,7 @@ func TestValidateTokenAndWebListenAddr(t *testing.T) {
 		{name: "both", content: "BOT_TOKEN = 123:abc\nWebListenAddr = 0.0.0.0:8080\n", wantTG: true, wantWeb: true},
 		{name: "neither", content: "LogLevel = info\n", wantErr: "bot token is required"},
 		{name: "placeholder token with web", content: "BOT_TOKEN = YOUR_BOT_TOKEN\nWebListenAddr = :8080\n", wantWeb: true},
+		{name: "placeholder token without web", content: "BOT_TOKEN = YOUR_BOT_TOKEN\n", wantErr: "bot token is required"},
 		{name: "bad web addr", content: "WebListenAddr = 8080\n", wantErr: "weblistenaddr must be host:port"},
 	}
 	for _, tc := range cases {

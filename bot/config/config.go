@@ -467,7 +467,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config is nil")
 	}
 
-	if strings.TrimSpace(c.GetString("BOT_TOKEN")) == "" && !c.WebEnabled() {
+	if !c.TelegramEnabled() && !c.WebEnabled() {
 		return fmt.Errorf("bot token is required unless WebListenAddr is set (Web/API-only mode)")
 	}
 	if strings.TrimSpace(c.GetString("DefaultPlatform")) == "" {

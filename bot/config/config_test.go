@@ -7,6 +7,9 @@ import (
 )
 
 func TestLoadINI(t *testing.T) {
+	// The example ships the YOUR_BOT_TOKEN placeholder, which does not count as
+	// a token; enable Web mode so it validates.
+	t.Setenv("MUSICBOT_WEBLISTENADDR", ":8080")
 	path := filepath.Join("..", "..", "config_example.ini")
 	conf, err := Load(path)
 	if err != nil {
