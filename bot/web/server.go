@@ -110,6 +110,7 @@ func New(opts Options) *Server {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	opts.Static = staticOr(opts.Static) // embedded frontend (web/) unless overridden
 	client := opts.HTTPClient
 	if client == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()

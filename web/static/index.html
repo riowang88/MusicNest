@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MusicNest</title>
+<meta name="description" content="MusicNest — NAS 自托管音乐库">
+<meta name="theme-color" content="#070B12" id="theme-color">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/assets/__V__/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/__V__/icon-192.png">
+<link rel="stylesheet" href="/assets/__V__/app.css">
+<script>
+  // Apply the saved skin before first paint to avoid a flash of the wrong one.
+  (function () {
+    try {
+      var t = localStorage.getItem('mn.theme');
+      if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+    } catch (e) {}
+  })();
+  window.MN_VERSION = '__V__';
+</script>
+<script type="module" src="/assets/__V__/js/main.js"></script>
+</head>
+<body>
+<div id="app" class="app"><div class="boot muted">加载中…</div></div>
+<noscript>MusicNest 需要启用 JavaScript。</noscript>
+</body>
+</html>
