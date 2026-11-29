@@ -28,6 +28,7 @@ var envOverridableKeys = []string{
 	"AdminPasswordHash",
 	"ListenerPassword",
 	"ListenerAPIKey",
+	"WebAuthMode",
 	"OnlinePlayQuality",
 	"WebDefaultQuality",
 	"LibraryDir",
@@ -53,6 +54,15 @@ var validQualityNames = map[string]struct{}{
 	"lossless": {},
 	"hires":    {},
 }
+
+// WebAuthMode values. WebAuthAll requires a login for every page and API;
+// WebAuthAdmin lets anyone who can reach the server use the listener features
+// (search, play, download, playlists) and only asks for the admin password
+// on admin pages.
+const (
+	WebAuthAll   = "all"
+	WebAuthAdmin = "admin"
+)
 
 // EnvName returns the environment variable that overrides key.
 func EnvName(key string) string {
@@ -97,6 +107,12 @@ func (c *Config) validateMusicNest() error {
 		if _, _, err := net.SplitHostPort(addr); err != nil {
 			return fmt.Errorf("weblistenaddr must be host:port (e.g. :8080), got %q: %w", addr, err)
 		}
+	}
+
+	switch mode := strings.ToLower(strings.TrimSpace(c.GetString("WebAuthMode"))); mode {
+	case WebAuthAll, WebAuthAdmin:
+	default:
+		return fmt.Errorf("webauthmode must be %q or %q, got %q", WebAuthAll, WebAuthAdmin, c.GetString("WebAuthMode"))
 	}
 
 	for _, key := range []string{"OnlinePlayQuality", "WebDefaultQuality"} {

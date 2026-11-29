@@ -387,7 +387,7 @@ func (m *Migu) fetchSongDetail(contentID string) (*model.Song, error) {
 	params.Set("resourceType", "2")
 	params.Set("resourceId", contentID)
 
-	apiURL := "http://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?" + params.Encode()
+	apiURL := "https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?" + params.Encode()
 	body, err := utils.Get(m.ctx, m.client, apiURL,
 		utils.WithHeader("User-Agent", UserAgent),
 		utils.WithHeader("Referer", Referer),

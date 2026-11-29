@@ -165,6 +165,7 @@ Telegram 是可选的：`BOT_TOKEN` 留空（或保留模板占位值 `YOUR_BOT_
 | `WebListenAddr` | `MUSICBOT_WEBLISTENADDR` | 空（关闭） | Web/API 监听地址，`host:port` 格式，如 `:8080`；设置后 `BOT_TOKEN` 可选 |
 | `AdminPasswordHash` | `MUSICBOT_ADMINPASSWORDHASH` | 空 | 管理员密码的 bcrypt 哈希，不要填明文 |
 | `ListenerPassword` | `MUSICBOT_LISTENERPASSWORD` | 空 | 听众登录密码 |
+| `WebAuthMode` | `MUSICBOT_WEBAUTHMODE` | `all` | `all` 打开页面就要登录；`admin` 搜索、播放、下载免登录，只有管理要密码（只建议局域网） |
 | `ListenerAPIKey` | `MUSICBOT_LISTENERAPIKEY` | 空 | 听众 API Key，只能访问听众接口 |
 | `OnlinePlayQuality` | `MUSICBOT_ONLINEPLAYQUALITY` | `high` | 在线播放音质：`standard` / `high` / `lossless` / `hires` |
 | `WebDefaultQuality` | `MUSICBOT_WEBDEFAULTQUALITY` | `lossless` | Web 端下载入库的默认音质，取值同上 |

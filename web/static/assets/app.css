@@ -532,3 +532,67 @@ select.field.sm { padding-right: 28px; }
 .net-global[open] { gap: 10px; }
 .net-sum { font-size: 13px; font-weight: 400; }
 .net-global { margin-bottom: 14px; }
+
+/* ---------- search: history, options, platform tabs, selection ---------- */
+.hero.compact { padding-bottom: 4px; gap: 16px; }
+.hist { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; max-width: 760px; }
+.hist[hidden] { display: none; }
+.hist-label { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); }
+.hist-item {
+  min-height: 34px; padding: 0 14px; border-radius: var(--r-pill);
+  border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 14px; cursor: pointer;
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.hist-item:hover { background: var(--surface-strong); }
+.hist-clear { min-height: 34px; padding: 0 8px; border: 0; background: none; color: var(--muted); font-size: 14px; text-decoration: underline; cursor: pointer; }
+.hist-note { font-size: 12px; color: var(--muted); opacity: .8; }
+.search-opts { width: 100%; max-width: 960px; }
+.search-opts > summary { cursor: pointer; font-size: 14px; list-style: none; display: inline-flex; gap: 4px; align-items: center; min-height: 36px; padding: 0 12px; border-radius: var(--r-pill); }
+.search-opts > summary::-webkit-details-marker { display: none; }
+.search-opts > summary::after { content: "▾"; color: var(--muted); margin-left: 4px; }
+.search-opts[open] > summary::after { content: "▴"; }
+.search-opts > summary:hover { background: var(--surface); }
+.search-opts-body { display: flex; flex-direction: column; gap: 10px; align-items: center; margin-top: 10px; }
+.opt-label { font-size: 14px; align-self: center; margin-right: 4px; }
+
+.ptabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; margin-top: 8px; }
+.ptab {
+  display: inline-flex; align-items: center; gap: 8px; flex: none;
+  min-height: 48px; padding: 0 16px; margin-bottom: -1px;
+  border: 0; border-bottom: 3px solid transparent; background: none;
+  color: var(--muted); font-size: 16px; white-space: nowrap; cursor: pointer;
+}
+.ptab:hover { color: var(--text); }
+.ptab.cur { color: var(--text); font-weight: 700; border-bottom-color: var(--accent); }
+.ptab.empty:not(.cur) { opacity: .6; }
+.ptab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 8px 8px 0 0; }
+.ptab-n { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: var(--r-pill); background: var(--surface); color: var(--muted); font-variant-numeric: tabular-nums; }
+.ptab.cur .ptab-n { background: var(--accent); color: var(--on-focus); }
+.ptab-n.bad, .ptab.cur .ptab-n.bad { color: var(--danger); background: rgb(255 69 58 / .16); }
+.ptab-n.warn, .ptab.cur .ptab-n.warn { color: var(--warn); background: rgb(255 214 10 / .14); }
+
+.seltool {
+  position: sticky; top: calc(var(--bar-h) + 8px); z-index: 5;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 14px 0 10px; padding: 10px 14px; border-radius: var(--r-option);
+}
+.selall { display: inline-flex; align-items: center; gap: 10px; font-size: 15px; cursor: pointer; min-height: 40px; }
+.selall input, .track .sel { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); cursor: pointer; flex: none; }
+.selcount { font-size: 15px; color: var(--muted); }
+.selcount.on { color: var(--accent); font-weight: 700; }
+.grow { flex: 1 1 0; }
+.stack.tight { gap: 8px; }
+.track.selected { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: var(--accent-soft); }
+.errpanel { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; max-width: 760px; }
+.err-title { font-size: 18px; font-weight: 700; }
+.err-raw { font-size: 13px; color: var(--muted); word-break: break-all; }
+
+@media (max-width: 760px) {
+  .hist { justify-content: flex-start; flex-wrap: nowrap; overflow-x: auto; width: 100%; scrollbar-width: none; }
+  .hist-item, .hist-clear { flex: none; }
+  .hist-note { display: none; }
+  .search-opts-body { align-items: stretch; }
+  /* The top bar wraps to two rows on phones; keep the toolbar in the flow. */
+  .seltool { position: static; }
+  .seltool .btn.sm { flex: 1 1 auto; }
+}

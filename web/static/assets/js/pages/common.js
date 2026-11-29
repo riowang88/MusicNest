@@ -13,14 +13,23 @@ export function downloadTrack(platform, trackId, title, opts = {}) {
   return downloadOnline(platform, trackId, title, opts);
 }
 
-/** Track row for an API Track (online). opts.list = all tracks in this list (for "play from here"). */
+/**
+ * Track row for an API Track (online). opts.list = all tracks in this list
+ * (for "play from here"). opts.select = { checked, onChange(checked) } adds a
+ * selection checkbox for batch actions.
+ */
 export function onlineTrackRow(track, opts = {}) {
   const item = P.fromTrack(track);
   const info = platformInfo(track.platform);
   const drm = info?.online_play === 'download_required';
   const meta = [artistNames(track), track.album?.title, track.year].filter(Boolean).join(' · ');
   const title = h('div.t.ellipsis', track.title);
-  const row = h('div.track.tile', { dataset: { key: item.key } },
+  const check = opts.select ? h('input.sel', {
+    type: 'checkbox', checked: !!opts.select.checked, 'aria-label': `选择 ${track.title}`,
+    onChange: (e) => { row.classList.toggle('selected', e.target.checked); opts.select.onChange(e.target.checked); },
+  }) : null;
+  const row = h('div.track.tile' + (opts.select?.checked ? '.selected' : ''), { dataset: { key: item.key } },
+    check,
     cover(track.cover_url, 56),
     h('div.meta', title, h('div.a.ellipsis', meta || ' ')),
     opts.extraTags || null,

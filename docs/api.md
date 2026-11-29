@@ -15,7 +15,7 @@
 | 级别 | 如何获得 | 能访问 |
 |---|---|---|
 | `public` | 无需凭据 | `/api/health`、`/api/auth/login` |
-| `listener` | listener 会话（`ListenerPassword` 登录），或 API Key，或 admin 会话 | 搜索、解析、播放、下载、音乐库、歌单 |
+| `listener` | listener 会话（`ListenerPassword` 登录），或 API Key，或 admin 会话；`WebAuthMode=admin` 时无凭据也算（匿名） | 搜索、解析、播放、下载、音乐库、歌单 |
 | `admin` | 只有 admin 会话（`AdminPasswordHash` 登录） | `/api/admin/*`：平台账号、设置、审计日志 |
 
 规则：
@@ -23,6 +23,7 @@
 - **API Key 永远只有 listener 权限**。带 API Key 访问 admin 接口返回 `403 forbidden`，即使同时带了别的凭据也一样（请求里出现 API Key 就按 API Key 鉴权）。
 - listener 会话访问 admin 接口返回 `403 forbidden`；无凭据访问非 public 接口返回 `401 unauthorized`。
 - `AdminPasswordHash` 为空时 admin 登录被禁用；`ListenerPassword` 为空时 listener 密码登录被禁用；`ListenerAPIKey` 为空时 API Key 鉴权被禁用。
+- `WebAuthMode`（默认 `all`）：`all` 时上表照旧；`admin` 时无凭据的请求按匿名 listener 处理（`auth: "anonymous"`），过期或无效的会话 Cookie 也降级为匿名，admin 接口对匿名返回 `401 unauthorized`（前端据此跳登录页）。无效的 API Key 仍返回 `401`，不会降级。能访问端口的人都能下载、占用磁盘，只建议局域网使用。可在 `PATCH /api/admin/settings` 修改，立即生效。
 - 生成 `AdminPasswordHash`：`./MusicNest -hash-password`，从标准输入读入密码（不经命令行参数，避免进 shell 历史），打印 bcrypt 哈希。
 
 ### 1.1 会话 Cookie
@@ -36,6 +37,7 @@
 - 用会话 Cookie 鉴权时，所有改状态的请求（`POST` `PUT` `PATCH` `DELETE`）必须带请求头 `X-CSRF-Token: <csrf_token>`，值来自登录响应或 `GET /api/auth/me`。缺失或不匹配返回 `403 csrf_failed`。
 - 带 `Origin` 头且与 `Host` 不一致的改状态请求同样返回 `403 csrf_failed`。
 - API Key 请求不需要 CSRF（没有浏览器自动携带的凭据）。
+- 匿名请求（`WebAuthMode=admin`）改状态时必须带 `X-CSRF-Token: anonymous` 且同源，否则 `403 csrf_failed`。这个值不保密：跨站页面不经 CORS 预检加不了自定义请求头，而服务端从不放行预检。
 - `POST /api/auth/login` 不需要 CSRF（还没有会话）。
 
 ### 1.3 API Key
@@ -203,15 +205,15 @@
 
 ### `POST /api/auth/logout` — 会话 + CSRF
 
-删除服务端会话并清除 Cookie。响应 `204`。
+删除服务端会话并清除 Cookie。响应 `204`。匿名访问者调用时什么也不做，同样返回 `204`。
 
 ### `GET /api/auth/me` — listener
 
 ```json
-{ "role": "listener", "auth": "session", "csrf_token": "b64url...", "expires_at": "..." }
+{ "role": "listener", "auth": "session", "auth_mode": "all", "csrf_token": "b64url...", "expires_at": "..." }
 ```
 
-`auth` 为 `session` 或 `api_key`；API Key 鉴权时没有 `csrf_token` / `expires_at`。未登录 → `401`。
+`auth` 为 `session`、`api_key` 或 `anonymous`；API Key 鉴权时没有 `csrf_token` / `expires_at`。`auth_mode` 为服务端当前的 `WebAuthMode`。匿名时 `csrf_token` 固定为 `anonymous`，另有 `admin_login_available`（是否配置了管理员密码）。`WebAuthMode=all` 且未登录 → `401`。
 
 ---
 
@@ -877,6 +879,7 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 ```json
 {
   "values": {
+    "WebAuthMode": "all",
     "DefaultPlatform": "netease",
     "SearchFallbackPlatform": "netease",
     "OnlinePlayQuality": "high",

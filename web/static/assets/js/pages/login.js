@@ -1,7 +1,7 @@
 import { h, clear } from '../ui.js';
 import { post, errorText, ApiError } from '../api.js';
 
-export function loginPage(root, onSuccess) {
+export function loginPage(root, { anonymous = false } = {}, onSuccess) {
   const pw = h('input.field', { id: 'pw', type: 'password', autocomplete: 'current-password', required: true, autofocus: true, placeholder: '管理员或收听密码' });
   const msg = h('div.danger', { role: 'alert', style: { minHeight: '22px', fontSize: '14px' } });
   const btn = h('button.btn.primary', { type: 'submit', style: { minHeight: '52px', fontSize: '17px' } }, '登录');
@@ -32,9 +32,12 @@ export function loginPage(root, onSuccess) {
     },
   },
     h('h1', h('img', { src: `/assets/${window.MN_VERSION}/icon.svg`, alt: '' }), 'MusicNest'),
-    h('p.muted', { style: { margin: 0, lineHeight: 1.5 } }, 'NAS 自托管音乐库。输入管理员密码可管理平台账号；收听密码只能搜索、播放、下载。'),
+    h('p.muted', { style: { margin: 0, lineHeight: 1.5 } }, anonymous
+      ? '搜索、播放、下载不需要登录。输入管理员密码进入「管理」。'
+      : 'NAS 自托管音乐库。输入管理员密码可管理平台账号；收听密码只能搜索、播放、下载。'),
     h('label', { for: 'pw', class: 'sr' }, '密码'),
-    pw, msg, btn);
+    pw, msg, btn,
+    anonymous ? h('a.accent', { href: '/', style: { textAlign: 'center', fontSize: '15px' } }, '‹ 不登录，返回搜索') : null);
   clear(root, form);
   pw.focus();
 }

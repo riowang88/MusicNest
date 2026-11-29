@@ -29,8 +29,19 @@ const (
 	roleAdmin    = "admin"
 	roleListener = "listener"
 
-	viaSession = "session"
-	viaAPIKey  = "api_key"
+	viaSession   = "session"
+	viaAPIKey    = "api_key"
+	viaAnonymous = "anonymous"
+
+	// WebAuthMode values (see config.WebAuthAll / config.WebAuthAdmin).
+	authModeAll   = "all"
+	authModeAdmin = "admin"
+
+	// anonymousCSRFToken is what an anonymous (WebAuthMode=admin) browser
+	// sends in X-CSRF-Token. It is not secret: a custom header cannot be set
+	// cross-origin without a CORS preflight, which this server never grants,
+	// and the Origin check still applies.
+	anonymousCSRFToken = "anonymous"
 
 	adminSessionTTL    = 12 * time.Hour
 	listenerSessionTTL = 30 * 24 * time.Hour
@@ -138,7 +149,7 @@ func (s *Server) authenticate(r *http.Request, allowQuery bool) (*principal, err
 
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil || cookie.Value == "" {
-		return nil, nil
+		return s.anonymousPrincipal(), nil
 	}
 	if s.opts.Store == nil {
 		return nil, errors.New("session store not configured")
@@ -146,12 +157,34 @@ func (s *Server) authenticate(r *http.Request, allowQuery bool) (*principal, err
 	now := s.opts.Now()
 	sess, err := s.opts.Store.FindWebSession(r.Context(), hashToken(cookie.Value), now)
 	if err != nil {
+		// An expired cookie must not lock a visitor out of pages that
+		// need no login at all.
+		if p := s.anonymousPrincipal(); p != nil {
+			return p, nil
+		}
 		return nil, errors.New("session expired or invalid")
 	}
 	if now.Sub(sess.LastSeenAt) > touchInterval {
 		_ = s.opts.Store.TouchWebSession(r.Context(), sess.ID, now)
 	}
 	return &principal{Role: sess.Role, Via: viaSession, Session: sess}, nil
+}
+
+// authMode returns the effective WebAuthMode ("all" unless set to "admin").
+func (s *Server) authMode() string {
+	if strings.EqualFold(s.cfgString("WebAuthMode"), authModeAdmin) {
+		return authModeAdmin
+	}
+	return authModeAll
+}
+
+// anonymousPrincipal is the listener identity given to callers without
+// credentials when WebAuthMode=admin, and nil otherwise.
+func (s *Server) anonymousPrincipal() *principal {
+	if s.authMode() != authModeAdmin {
+		return nil
+	}
+	return &principal{Role: roleListener, Via: viaAnonymous}
 }
 
 // require wraps h with authentication, authorization and CSRF checks.
@@ -177,8 +210,18 @@ func (s *Server) require(min level, h http.HandlerFunc, opts ...routeOption) htt
 				writeError(w, http.StatusForbidden, "forbidden", "api keys only grant listener access")
 				return
 			}
+			if p.Via == viaAnonymous {
+				writeError(w, http.StatusUnauthorized, "unauthorized", "admin login required")
+				return
+			}
 			if p.Role != roleAdmin {
 				writeError(w, http.StatusForbidden, "forbidden", "admin session required")
+				return
+			}
+		}
+		if p.Via == viaAnonymous && isUnsafeMethod(r.Method) {
+			if !sameOrigin(r) || r.Header.Get(csrfHeader) != anonymousCSRFToken {
+				writeError(w, http.StatusForbidden, "csrf_failed", "cross-origin request rejected")
 				return
 			}
 		}
@@ -321,6 +364,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r.Context())
+	if p.Via == viaAnonymous {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if p.Via != viaSession {
 		writeError(w, http.StatusBadRequest, "bad_request", "logout applies to cookie sessions only")
 		return
@@ -346,7 +393,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r.Context())
-	out := map[string]any{"role": p.Role, "auth": p.Via}
+	out := map[string]any{"role": p.Role, "auth": p.Via, "auth_mode": s.authMode()}
+	if p.Via == viaAnonymous {
+		out["csrf_token"] = anonymousCSRFToken
+		out["admin_login_available"] = s.cfgString("AdminPasswordHash") != ""
+	}
 	if p.Session != nil {
 		out["csrf_token"] = p.Session.CSRFToken
 		out["expires_at"] = p.Session.ExpiresAt.UTC()

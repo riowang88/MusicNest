@@ -25,7 +25,7 @@ func (m *Migu) SearchAlbum(keyword string) ([]model.Playlist, error) {
 	params.Set("pageSize", "10")
 	params.Set("searchSwitch", `{"song":0,"album":1,"singer":0,"tagSong":0,"mvSong":0,"songlist":0,"bestShow":1}`)
 
-	apiURL := "http://pd.musicapp.migu.cn/MIGUM2.0/v1.0/content/search_all.do?" + params.Encode()
+	apiURL := "https://pd.musicapp.migu.cn/MIGUM2.0/v1.0/content/search_all.do?" + params.Encode()
 
 	body, err := utils.Get(m.ctx, m.client, apiURL,
 		utils.WithHeader("User-Agent", UserAgent),

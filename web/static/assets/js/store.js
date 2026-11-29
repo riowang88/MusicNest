@@ -22,6 +22,8 @@ export function emit(event, payload) {
 }
 
 export const isAdmin = () => state.me?.role === 'admin';
+/** Visitor without login (server WebAuthMode=admin). */
+export const isAnonymous = () => state.me?.auth === 'anonymous';
 
 export function platformName(name) {
   const p = state.platforms.find((x) => x.name === name);
