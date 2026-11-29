@@ -106,10 +106,13 @@ export async function addToPlaylistDialog(items, label) {
   }
 }
 
-/** Notice for 3b endpoints that are not on the backend yet. */
-export function notAvailable(what) {
-  return h('div.tile.notice.dashed', h('div', { style: { fontSize: '17px', fontWeight: 700 } }, `${what}暂不可用`),
-    h('div.muted', { style: { marginTop: '6px' } }, '后端还没有提供这个接口（Phase 3b）。升级 MusicNest 后即可使用。'));
+/** Page-level error: the library being disabled gets an explanation, the rest a plain message. */
+export function pageError(err, what) {
+  if (err?.code === 'library_disabled') {
+    return h('div.tile.notice.dashed', h('div', { style: { fontSize: '17px', fontWeight: 700 } }, `${what}不可用：音乐库未启用`),
+      h('div.muted', { style: { marginTop: '6px', lineHeight: 1.5 } }, '服务器的 LibraryDir 不可用，下载、音乐库和歌单都依赖它。请管理员检查配置和目录权限。'));
+  }
+  return errorNotice(err);
 }
 
 export function errorNotice(err) {

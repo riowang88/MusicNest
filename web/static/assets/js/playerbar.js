@@ -217,7 +217,7 @@ function renderNowPlaying(snap) {
     npRefs.title.textContent = cur.title;
     npRefs.artist.textContent = [cur.artist, cur.album].filter(Boolean).join(' · ');
   }
-  clear(npRefs.src, icon(cur.kind === 'library' || snap.mode === 'local' ? 'folder' : 'wave', 13), P.sourceLabel(snap) || '');
+  clear(npRefs.src, icon(cur.kind === 'library' || snap.mode === 'local' || snap.mode === 'library' ? 'folder' : 'wave', 13), P.sourceLabel(snap) || '');
   npRefs.from.textContent = `队列 ${snap.index + 1} / ${snap.queue.length}`;
   clear(npRefs.play, icon(snap.playing ? 'pause' : 'play', 30));
   npRefs.play.setAttribute('aria-label', snap.playing ? '暂停' : '播放');

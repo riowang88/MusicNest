@@ -18,8 +18,10 @@ export function loginPage(root, onSuccess) {
       } catch (err) {
         let text = errorText(err);
         if (err instanceof ApiError && err.status === 429) {
-          const retry = err.body?.retry_after;
-          text = '登录失败次数过多，请 15 分钟后再试' + (retry ? `（${retry} 秒）` : '');
+          const retry = Number(err.body?.retry_after_seconds ?? err.body?.retry_after);
+          text = retry > 0
+            ? `登录失败次数过多，请 ${Math.ceil(retry / 60)} 分钟后再试`
+            : '登录失败次数过多，请稍后再试';
         }
         msg.textContent = text;
         pw.select();

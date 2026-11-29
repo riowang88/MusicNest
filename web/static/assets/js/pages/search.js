@@ -112,7 +112,10 @@ export function searchPage(main, { query }) {
       toast('正在导入歌单…');
       const data = await post('/playlists/import', { url, name: null });
       const pl = data.playlist || data;
-      toast(`已导入「${pl.name}」· ${pl.item_count ?? (data.items || []).length} 首`);
+      const n = pl.item_count ?? (data.items || []).length;
+      toast(data.incomplete
+        ? `已导入「${pl.name}」${n} 首，平台共 ${data.source_track_count ?? '?'} 首，未拉全（可稍后同步）`
+        : `已导入「${pl.name}」· ${n} 首`, data.incomplete ? 'err' : '');
       navigate(`/playlists/${pl.id}`);
     } catch (err) {
       toast(`导入失败：${errorText(err)}`, 'err');

@@ -1,11 +1,11 @@
 // Playlists: list, create, import, detail (play / sync / download / export / reorder).
 
-import { h, clear, icon, iconButton, toast, promptDialog, confirmDialog, fmtDate, QUALITY_LABEL } from '../ui.js';
+import { h, clear, icon, iconButton, toast, promptDialog, confirmDialog, fmtDate, debounce, QUALITY_LABEL } from '../ui.js';
 import { get, post, patch, put, del, errorText } from '../api.js';
 import { on, platformName, platformInfo } from '../store.js';
 import { navigate } from '../router.js';
 import * as P from '../player.js';
-import { onlineTrackRow, downloadQuality, notAvailable, errorNotice } from './common.js';
+import { onlineTrackRow, downloadQuality, pageError, errorNotice } from './common.js';
 
 export function playlistsPage(main) {
   const body = h('section');
@@ -32,8 +32,7 @@ export function playlistsPage(main) {
             pl.source ? h('span.tag', platformName(pl.source.platform)) : h('span.tag', '本地')),
           h('div.muted', { style: { fontSize: '13px' } }, pl.synced_at ? `同步于 ${fmtDate(pl.synced_at)}` : `更新于 ${fmtDate(pl.updated_at)}`)))));
     } catch (err) {
-      if (err.notAvailable) clear(body, notAvailable('歌单'));
-      else if (err.status !== 401) clear(body, errorNotice(err));
+      if (err.status !== 401) clear(body, pageError(err, '歌单'));
     }
   }
 
@@ -52,12 +51,15 @@ export function playlistsPage(main) {
     try {
       toast('正在导入…');
       const data = await post('/playlists/import', { url: url.trim(), name: null });
+      if (data.incomplete) toast(`平台共 ${data.source_track_count ?? '?'} 首，只导入了 ${(data.items || []).length} 首，可稍后同步`, 'err');
       navigate(`/playlists/${(data.playlist || data).id}`);
     } catch (err) { toast(`导入失败：${errorText(err)}`, 'err'); }
   }
 
   load();
-  return on('sse:playlist', () => load());
+  const reloadSoon = debounce(load, 800);
+  const offs = [on('sse:playlist', reloadSoon), on('sse:library', reloadSoon)];
+  return () => offs.forEach((f) => f());
 }
 
 export function playlistDetailPage(main, { params }) {
@@ -72,9 +74,8 @@ export function playlistDetailPage(main, { params }) {
       items = data.items || [];
       render();
     } catch (err) {
-      if (err.notAvailable) clear(main, notAvailable('歌单'));
-      else if (err.status === 404) clear(main, h('div.tile.notice', '歌单不存在。 ', h('a.accent', { href: '/playlists' }, '返回歌单 ›')));
-      else if (err.status !== 401) clear(main, errorNotice(err));
+      if (err.status === 404) clear(main, h('div.tile.notice', '歌单不存在。 ', h('a.accent', { href: '/playlists' }, '返回歌单 ›')));
+      else if (err.status !== 401) clear(main, pageError(err, '歌单'));
     }
   }
 
@@ -91,7 +92,9 @@ export function playlistDetailPage(main, { params }) {
 
   function render() {
     const rows = items.map((it, i) => {
-      const t = it.track || { platform: it.platform, id: it.track_id, title: `${platformName(it.platform)} ${it.track_id}`, artists: [] };
+      const t = { ...(it.track || { platform: it.platform, id: it.track_id, title: `${platformName(it.platform)} ${it.track_id}`, artists: [] }) };
+      if (!t.title) t.title = `${platformName(it.platform)} ${it.track_id}`;
+      if (it.library_track_id) t.cover_url = `/api/library/tracks/${it.library_track_id}/cover`;
       const row = onlineTrackRow(t, {
         extraTags: it.library_track_id ? h('span.tag.good', '已下载') : null,
         actions: [
@@ -109,6 +112,7 @@ export function playlistDetailPage(main, { params }) {
       }));
       // "加入歌单" is redundant inside a playlist.
       [...row.querySelectorAll('.actions .btn')].find((b) => b.textContent === '加入歌单')?.remove();
+      if (it.library_track_id) [...row.querySelectorAll('.actions .btn')].find((b) => b.textContent === '下载')?.remove();
       return row;
     });
     clear(main,
@@ -121,7 +125,7 @@ export function playlistDetailPage(main, { params }) {
             pl.source ? ` · 来自${platformName(pl.source.platform)}` : ' · 本地歌单',
             pl.synced_at ? ` · 同步于 ${fmtDate(pl.synced_at)}` : '',
           ].join('')),
-          pl.description ? h('p.muted', { style: { margin: '6px 0 0' } }, pl.description) : null),
+          pl.description ? h('p.muted.clamp', { style: { margin: '6px 0 0', maxWidth: '760px' }, title: pl.description }, pl.description) : null),
         h('div.row',
           h('button.btn.primary', { type: 'button', disabled: !items.length, onClick: () => P.playList(queueItems(), 0) }, icon('play', 16), '播放'),
           h('button.btn.acc', { type: 'button', disabled: !items.length, onClick: downloadAll }, icon('download', 16), `整单下载（${QUALITY_LABEL[downloadQuality()]}）`),
@@ -138,8 +142,8 @@ export function playlistDetailPage(main, { params }) {
   }
 
   const downloadAll = () => act(() => post(`/playlists/${id}/download`, { quality: downloadQuality() }),
-    (r) => `已加入下载 ${(r?.jobs || []).length} 首，跳过 ${r?.skipped ?? 0} 首（已在库）`);
-  const sync = () => act(() => post(`/playlists/${id}/sync`), (r) => `同步完成：新增 ${r?.added ?? 0}，移除 ${r?.removed ?? 0}`);
+    (r) => `已加入下载 ${(r?.jobs || []).length} 首，跳过 ${r?.skipped ?? 0} 首（已在库）${r?.failed?.length ? `，${r.failed.length} 首建任务失败` : ''}`);
+  const sync = () => act(() => post(`/playlists/${id}/sync`), (r) => `同步完成：新增 ${r?.added ?? 0}，移除 ${r?.removed ?? 0}${r?.incomplete ? '（平台未返回完整列表，未删除条目）' : ''}`);
   const exportM3U = () => act(() => post(`/playlists/${id}/export`), (r) => `已导出 ${r?.path}：${r?.entries ?? 0} 首，缺 ${r?.missing ?? 0} 首未下载`);
   const removeItem = (it) => act(() => del(`/playlists/${id}/items/${it.id}`), '已移除');
 
@@ -162,5 +166,15 @@ export function playlistDetailPage(main, { params }) {
 
   clear(main, h('div.empty', '加载中…'));
   load();
-  return on('sse:playlist', (d) => { if (String(d?.playlist?.id ?? d?.playlist_id) === String(id)) load(); });
+  // Downloads finishing don't emit playlist.updated; refresh when one of our
+  // tracks lands in (or leaves) the library.
+  const reloadSoon = debounce(load, 600);
+  const offs = [
+    on('sse:playlist', (d) => { if (String(d?.playlist?.id ?? d?.playlist_id) === String(id)) reloadSoon(); }),
+    on('sse:library', (d) => {
+      const t = d?.track;
+      if (t && items.some((it) => it.platform === t.platform && String(it.track_id) === String(t.track_id))) reloadSoon();
+    }),
+  ];
+  return () => offs.forEach((f) => f());
 }

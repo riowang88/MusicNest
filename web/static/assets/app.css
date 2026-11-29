@@ -450,3 +450,4 @@ h2.sub { margin: 0; font-size: 26px; font-weight: 700; }
 .chips { align-items: center; }
 .chips > span { flex: none; white-space: nowrap; }
 .card .v { white-space: pre-line; }
+.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
