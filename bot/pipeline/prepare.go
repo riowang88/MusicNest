@@ -96,7 +96,13 @@ func (p *Preparer) Prepare(ctx context.Context, plat platform.Platform, track *p
 		}
 	}
 
-	if _, err := p.Download.Download(ctx, info, filePath, downloadProgress); err != nil {
+	dlCtx := ctx
+	if plat != nil {
+		// Media downloads use the platform's own download proxy when one is
+		// configured (download_proxy), else the global DownloadProxy.
+		dlCtx = download.WithPlatform(ctx, plat.Name())
+	}
+	if _, err := p.Download.Download(dlCtx, info, filePath, downloadProgress); err != nil {
 		if cleanupErr := CleanupFiles(cleanupList...); cleanupErr != nil && p.Logger != nil {
 			p.Logger.Warn("failed to clean download artifacts", "path", filePath, "error", cleanupErr)
 		}

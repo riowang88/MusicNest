@@ -119,3 +119,12 @@ func TestAccountViewUnverified(t *testing.T) {
 		t.Fatalf("view = %+v", v)
 	}
 }
+
+func TestAccountViewSurfacesFailedProbe(t *testing.T) {
+	h := newHarness(t)
+	v := viewFor(t, h, &fakePlatform{name: "ytm"}, &accountStatusDTO{Summary: "- 状态: 已配置 Cookie\n- 验证: InnerTube 搜索失败（context deadline exceeded（卡在 TCP 连接（远端 [2001::1]:443），5s））"},
+		maskedSecret{Key: "cookie", Configured: true})
+	if v.State != "logged_out" || !strings.Contains(v.Health, "卡在 TCP 连接") {
+		t.Fatalf("view = %+v", v)
+	}
+}

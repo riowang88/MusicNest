@@ -20,6 +20,7 @@ func (a *App) initMediaServices() {
 		a.downloadService = download.NewDownloadService(download.DownloadServiceOptions{
 			Timeout:              time.Duration(a.Config.GetInt("DownloadTimeout")) * time.Second,
 			Proxy:                strings.TrimSpace(a.Config.GetString("DownloadProxy")),
+			ProxyForPlatform:     a.Config.ResolveDownloadProxy,
 			CheckMD5:             a.Config.GetBool("CheckMD5"),
 			MaxRetries:           a.Config.GetInt("DownloadMaxRetries"),
 			EnableMultipart:      a.Config.GetBool("EnableMultipartDownload"),

@@ -39,6 +39,7 @@ const (
 // login needed — sufficient for search + metadata). It is safe for concurrent
 // use; the cached app token is refreshed under a mutex.
 type Client struct {
+	httpMu       sync.RWMutex
 	httpClient   *http.Client
 	clientID     string
 	clientSecret string
@@ -94,19 +95,27 @@ func (c *Client) SetAPIProxy(cfg httpproxy.Config) error {
 		return nil
 	}
 	timeout := 15 * time.Second
-	if c.httpClient != nil && c.httpClient.Timeout > 0 {
-		timeout = c.httpClient.Timeout
+	if cur := c.http(); cur != nil && cur.Timeout > 0 {
+		timeout = cur.Timeout
 	}
 	proxied, err := httpproxy.NewHTTPClient(cfg, timeout)
 	if err != nil {
 		return err
 	}
 	if proxied == nil {
-		c.httpClient = &http.Client{Timeout: timeout}
-		return nil
+		proxied = &http.Client{Timeout: timeout}
 	}
+	c.httpMu.Lock()
 	c.httpClient = proxied
+	c.httpMu.Unlock()
 	return nil
+}
+
+// http returns the current API client; SetAPIProxy may swap it at runtime.
+func (c *Client) http() *http.Client {
+	c.httpMu.RLock()
+	defer c.httpMu.RUnlock()
+	return c.httpClient
 }
 
 // accessToken returns a valid app token, fetching/refreshing it as needed.
@@ -136,7 +145,7 @@ func (c *Client) accessToken(ctx context.Context) (string, error) {
 	basic := base64.StdEncoding.EncodeToString([]byte(c.clientID + ":" + c.clientSecret))
 	req.Header.Set("Authorization", "Basic "+basic)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.http().Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -182,7 +191,7 @@ func (c *Client) apiGet(ctx context.Context, path string, query url.Values, out 
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.http().Do(req)
 	if err != nil {
 		return err
 	}
@@ -282,7 +291,7 @@ func (c *Client) pathfinderQuery(ctx context.Context, operation, hash string, va
 	native.ApplyWebAuthHeaders(req, auth)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.http().Do(req)
 	if err != nil {
 		return err
 	}

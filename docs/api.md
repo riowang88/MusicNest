@@ -156,6 +156,9 @@
 | 3b | POST | `/api/playlists/{id}/export` | listener |
 | 3a | GET | `/api/admin/accounts` | admin |
 | cache | GET | `/api/admin/accounts/{platform}` | admin |
+| net | GET/PUT | `/api/admin/accounts/{platform}/proxy` | admin |
+| net | POST | `/api/admin/accounts/{platform}/proxy/test?route=api\|download` | admin |
+| net | GET/PUT | `/api/admin/proxy` | admin |
 | 3a | POST | `/api/admin/accounts/{platform}/cookie` | admin |
 | cookie | POST | `/api/admin/accounts/{platform}/cookie/parse` | admin |
 | 3a | POST | `/api/admin/accounts/{platform}/check` | admin |
@@ -723,6 +726,51 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 ### `GET /api/admin/accounts/{platform}` — admin
 
 返回 `{ "account": {…同上单条…} }`。缓存 15 秒内的直接返回，否则重新查询（并发请求合并为一次），最多等 6 秒，超时为 `timeout` 状态。
+
+### 网络路线（代理）
+
+每个平台有两条路线：**API 请求**（插件访问上游接口）和**音频下载**（最终媒体文件）。配置写回 `config.ini`，插件启动时也按同样规则读取：
+
+| 键 | 位置 | 含义 |
+|---|---|---|
+| `ApiProxyEnabled/Type/Host/Port/Auth` | 全局 | 全局 API 代理 |
+| `DownloadProxy` | 全局 | 全局下载代理（URL） |
+| `proxy_mode` | `[plugins.X]` | `global` 跟随全局 / `direct` 直连 / `custom` 用下面的 `api_proxy_*`；缺省时沿用旧的逐键覆盖规则 |
+| `api_proxy_type/host/port/auth` | `[plugins.X]` | 自定义 API 代理，`type` 支持 `http`、`https`、`socks5`、`socks5h` |
+| `download_proxy` | `[plugins.X]` | 空/`global` 跟随全局 `DownloadProxy`；`direct` 直连；`api` 同该平台 API 路线；其它为代理 URL |
+
+- **哪些下载会走平台下载路线**：经 `DownloadService` 下载的音频（音乐库下载、Telegram 发送）按平台选择代理；请求没带平台（封面等）用全局 `DownloadProxy`。插件自己下载的（Spotify Widevine、Apple Music 等自定义下载器）用该平台的 API 客户端，即 API 路线。全局下载代理改动立即生效。
+- **立即生效**：youtubemusic、spotify 支持运行时切换（`runtime_apply: true`）；其它平台保存后需重启（`restart_required: true`）。
+- “直连”指不走应用层代理；容器若设置了 `HTTP(S)_PROXY` 环境变量，Go 的默认客户端仍会用它（测试结果会标出）。
+- **代理密码是秘密**：只写入配置文件，响应只给 `auth_set`；URL 不带密码且主机端口不变时保留原密码，换主机端口则需重新填写。审计只记录路线（不含密码）。
+
+#### `GET /api/admin/accounts/{platform}/proxy` — admin
+
+```json
+{ "mode": "custom", "custom": { "url": "http://192.168.31.18:7777", "auth_set": false },
+  "download_mode": "global", "download_custom": { "url": "", "auth_set": false },
+  "effective_api": "http://192.168.31.18:7777", "effective_download": "直连", "runtime_apply": true }
+```
+
+#### `PUT /api/admin/accounts/{platform}/proxy` — admin + CSRF
+
+`{ "mode": "global|direct|custom", "url": "http://user:pass@host:port", "download_mode": "global|direct|api|custom", "download_url": "socks5://…" }` → `{ "proxy": {…同上…}, "applied": true, "restart_required": false }`。会使该平台状态缓存失效。
+
+#### `POST /api/admin/accounts/{platform}/proxy/test?route=api|download` — admin + CSRF
+
+用该平台当前生效的路线请求一次平台公开首页和 `https://ipinfo.io/json`（不发送任何用户数据）：
+
+```json
+{ "route": "http://192.168.31.18:7777", "route_kind": "api",
+  "target": { "url": "https://music.youtube.com/", "status": 200, "ms": 704, "remote": "192.168.31.18:7777" },
+  "egress": { "status": 200, "ms": 812, "country": "SG", "region": "Singapore", "org": "AS63949 Akamai Connected Cloud", "ip": "139.162.1.*" } }
+```
+
+失败时 `error` 给出原因，`stuck_at` 指出卡在哪一步（DNS 解析 / TCP 连接 / TLS 握手 / 等待响应），`remote` 是实际连上的地址——可直接看出 DNS 污染（如 YouTube 解析到 `2001::1`）。
+
+#### `GET/PUT /api/admin/proxy` — admin（PUT 需 CSRF）
+
+`{ "api": {url, auth_set}, "download": {url, auth_set}, "env_locked": [...] }`；PUT `{ "api_url"?: "...", "download_url"?: "..." }`，空字符串表示关闭。被环境变量锁定的键返回 `409 env_locked`。保存后对跟随全局且支持运行时切换的平台立即应用（`applied` 列出）。
 
 ### `POST /api/admin/accounts/{platform}/cookie` — admin + CSRF
 

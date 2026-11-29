@@ -14,6 +14,7 @@ import (
 
 	"github.com/liuran001/MusicBot-Go/bot/config"
 	"github.com/liuran001/MusicBot-Go/bot/db"
+	"github.com/liuran001/MusicBot-Go/bot/httpproxy"
 	"github.com/liuran001/MusicBot-Go/bot/pipeline"
 	"github.com/liuran001/MusicBot-Go/bot/platform"
 )
@@ -25,6 +26,9 @@ type Config interface {
 	GetBool(key string) bool
 	GetPluginConfig(name string) (config.PluginConfig, bool)
 	SetGlobalKeys(pairs map[string]string) error
+	PersistPluginConfig(plugin string, pairs map[string]string) error
+	ResolveAPIProxyConfig(plugin string) httpproxy.Config
+	ResolveDownloadProxy(plugin string) string
 }
 
 // Store persists sessions and the admin audit log. *db.Repository implements it.
@@ -94,7 +98,9 @@ type Server struct {
 	limiter     *loginLimiter
 	qr          *qrManager
 	statusCache *statusCache
-	handler     http.Handler
+	// egressURL overrides the egress lookup in connection tests (tests).
+	egressURL string
+	handler   http.Handler
 
 	secretsMu   sync.Mutex
 	seenSecrets map[string]map[string]struct{}
@@ -297,6 +303,11 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/admin/accounts", s.require(levelAdmin, s.handleAccounts))
 	mux.HandleFunc("GET /api/admin/accounts/{platform}", s.require(levelAdmin, s.handleAccount))
+	mux.HandleFunc("GET /api/admin/accounts/{platform}/proxy", s.require(levelAdmin, s.handlePlatformProxyGet))
+	mux.HandleFunc("PUT /api/admin/accounts/{platform}/proxy", s.require(levelAdmin, s.handlePlatformProxyPut))
+	mux.HandleFunc("POST /api/admin/accounts/{platform}/proxy/test", s.require(levelAdmin, s.handlePlatformProxyTest))
+	mux.HandleFunc("GET /api/admin/proxy", s.require(levelAdmin, s.handleGlobalProxyGet))
+	mux.HandleFunc("PUT /api/admin/proxy", s.require(levelAdmin, s.handleGlobalProxyPut))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/cookie", s.require(levelAdmin, s.handleAccountCookie))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/cookie/parse", s.require(levelAdmin, s.handleAccountCookieParse))
 	mux.HandleFunc("POST /api/admin/accounts/{platform}/check", s.require(levelAdmin, s.handleAccountCheck))

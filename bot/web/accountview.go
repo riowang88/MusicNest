@@ -150,7 +150,9 @@ func (s *Server) buildAccountView(ctx context.Context, plat platform.Platform, o
 		}
 	default:
 		v.State, v.Label = "logged_out", "未登录"
-		if invalidRe.MatchString(statusLine) && configured {
+		if probe := firstMatchingValue(v.Details, regexp.MustCompile(`^(验证|探测)$`)); strings.Contains(probe, "失败") || strings.Contains(probe, "超时") {
+			v.Health = probe // e.g. "InnerTube 搜索失败（…卡在 TCP 连接（远端 [2001::1]:443）…）"
+		} else if invalidRe.MatchString(statusLine) && configured {
 			v.Health = statusLine
 		} else if configured {
 			v.Health = "已配置凭据，但未登录"
