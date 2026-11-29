@@ -82,7 +82,7 @@ func (k *KugouPlatform) StartQRLogin(ctx context.Context) (*platform.QRLoginSess
 		}
 	}
 	session.Poll = func(ctx context.Context, onUpdate func(platform.QRLoginUpdate, error)) {
-		lastState := "pending"
+		lastState := "pending|1"
 		skipInitialPending := true
 		manager.StartQRCodePolling(ctx, time.Second, func(status conceptQRCheckData, err error) {
 			if onUpdate == nil {
@@ -110,16 +110,19 @@ func (k *KugouPlatform) StartQRLogin(ctx context.Context) (*platform.QRLoginSess
 					update.Caption = accountStatus.Summary
 				}
 			}
-			if skipInitialPending && update.State == "pending" && !update.Final {
+			// Dedupe on state+status code: unknown statuses map to "pending"
+			// and must still surface once.
+			key := fmt.Sprintf("%s|%d", update.State, status.Status)
+			if skipInitialPending && status.Status == 1 && !update.Final {
 				skipInitialPending = false
-				lastState = update.State
+				lastState = key
 				return
 			}
 			skipInitialPending = false
-			if update.State == lastState && !update.Final {
+			if key == lastState && !update.Final {
 				return
 			}
-			lastState = update.State
+			lastState = key
 			onUpdate(update, nil)
 		})
 	}

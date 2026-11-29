@@ -152,6 +152,7 @@
 | 3b | POST | `/api/playlists/{id}/export` | listener |
 | 3a | GET | `/api/admin/accounts` | admin |
 | 3a | POST | `/api/admin/accounts/{platform}/cookie` | admin |
+| cookie | POST | `/api/admin/accounts/{platform}/cookie/parse` | admin |
 | 3a | POST | `/api/admin/accounts/{platform}/check` | admin |
 | qr | POST | `/api/admin/accounts/{platform}/qr` | admin |
 | qr | GET | `/api/admin/accounts/{platform}/qr/{session_id}` | admin |
@@ -635,7 +636,12 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
       "can_import_cookie": true,
       "can_check_cookie": true,
       "supported_logins": ["cookie", "qr"],
-      "supports_qr": true
+      "supports_qr": true,
+      "cookie_guide": {
+        "login_url": "https://music.163.com/",
+        "needed": ["MUSIC_U"],
+        "steps": ["电脑浏览器打开 music.163.com 并登录…", "…"]
+      }
     }
   ]
 }
@@ -644,7 +650,9 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 - 平台返回的文字（`status.summary`、`status_error`、导入/检查的 `message`）先脱敏，再去掉 HTML（整页错误页只保留 `<title>` 和可见文字）、合并空白、截到 300 字符。
 - **cookie、token 等凭据永不明文返回**。`credentials` 只列配置文件里看起来是凭据的键（名字含 `cookie`、`token`、`music_u`、`sp_dc`、`key`、`secret`、`password`），`masked` 在长度 ≥ 16 时为 `••••` + 末 4 位，否则只有 `••••`；示例占位值（`YOUR_...`）算未配置。
 - `status` 来自平台的 `AccountStatus`，不支持的平台为 `null`；查询失败写在 `status_error`。
-- `supports_qr`：插件实现了 `QRLoginProvider`，且（若声明了登录方式）`supported_logins` 含 `"qr"`。目前为 netease、bilibili、kugou。
+- `supports_qr`：插件实现了 `QRLoginProvider`，且（若声明了登录方式）`supported_logins` 含 `"qr"`。目前为 netease、bilibili、kugou、qqmusic（手机 QQ 扫码，ptlogin2）。汽水（soda）不支持：抖音 SSO 取码接口返回 JS 反爬挑战页。
+- `cookie_guide`：支持导入 Cookie 且有内置说明的平台（netease、bilibili、qqmusic、soda、applemusic）给出官方网页登录地址、需要的 Cookie 名和 2–3 步获取方法；其他为 `null`。
+- **排序**：先支持扫码的平台，再支持导入 Cookie 的，再只能查状态/检查的（spotify、youtubemusic），最后没有账号功能的；组内按平台名。
 
 ### `POST /api/admin/accounts/{platform}/cookie` — admin + CSRF
 
@@ -658,7 +666,29 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 { "updated": true, "message": "...", "account": { ...同上单条... } }
 ```
 
-平台不支持 → `409 not_supported`。响应和审计都不含 cookie 原文。
+`cookie` 字段是**智能粘贴**：可以是 `Cookie:` 请求头（或带其它请求头的整段）、开发者工具「复制为 cURL」（bash 或 cmd）、Cookie-Editor / EditThisCookie 导出的 JSON、Netscape `cookies.txt`；Apple Music 也可直接粘 `media-user-token` 的值。服务器解析后只保留该平台域名下的 Cookie（JSON / cookies.txt 带域名时过滤其它网站），拼成 `name=value; …` 交给插件（Apple Music 只交 token 值）。缺少必需的 Cookie → `400 bad_request`，`message` 如“缺少 bili_jct、DedeUserID”，并附顶层 `analysis`（同下）。成功响应额外带 `analysis`。
+
+平台不支持 → `409 not_supported`。响应和审计都不含 cookie 值（审计只记格式和识别到的名字）。
+
+### `POST /api/admin/accounts/{platform}/cookie/parse` — admin + CSRF
+
+请求同上，只解析不保存，供导入框实时提示。响应只含**名字**：
+
+```json
+{
+  "format": "curl",
+  "recognized": ["SESSDATA", "bili_jct", "DedeUserID", "buvid3"],
+  "missing": [],
+  "others": ["b_lsid", "..."],
+  "ignored_other_domains": 0,
+  "ok": true
+}
+```
+
+- `format`：`header` / `curl` / `json` / `netscape` / `raw`（无 `name=value` 结构的纯文本）。
+- `missing` 里一组可替代的名字用“或”连接，如 `"qqmusic_key 或 qm_keyst"`。
+- `others` 最多 40 个；`ok` 为 false 时 `POST …/cookie` 会拒绝。
+- 各平台必需项：netease `MUSIC_U`；bilibili `SESSDATA`+`bili_jct`+`DedeUserID`；qqmusic `uin`（或 `wxuin`/`p_uin`）+`qqmusic_key`（或 `qm_keyst`）；soda `sessionid`/`sessionid_ss`/`sid_tt`/`sid_guard` 之一；applemusic `media-user-token`。未内置说明的平台原样透传（旧行为）。
 
 ### `POST /api/admin/accounts/{platform}/check` — admin + CSRF
 
@@ -673,6 +703,8 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 - **每个平台同时只有一个会话**：再次 `POST` 会先取消旧会话（旧 `session_id` 随即 `404`）。最近一个已结束的会话保留到下次 `POST`，便于读取终态。
 - **生命周期**：插件给的超时（netease/bilibili 3 分钟，kugou 2 分钟；未给为 3 分钟），服务器上限 5 分钟；到点为 `expired`。取消、服务器关闭（`Shutdown`）都会结束 goroutine 并调用插件 `CancelQRLogin`。
 - 所有响应、审计都**不含 cookie / token**；平台文字先脱敏再返回。
+- **日志**：服务器日志记录 `qr login started` / `qr login state`（每次状态变化：platform、session 前 8 位、state、插件原始 state、脱敏后的 message）/ `qr login poll error` / `qr login finished`；插件另有 debug 级原始状态码（netease `code`，qqmusic `ptuiCB` 码）和 warn 级风控日志。
+- 平台风控：网易扫码状态接口在风控出口 IP 上返回 `-462`，现在直接以 `failed` 结束并给出风控说明（以前被当作“等待扫码”吞掉，页面一直停在等待）。
 
 #### `POST /api/admin/accounts/{platform}/qr` — admin + CSRF
 
@@ -700,7 +732,7 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 
 | state | 含义 | 终态 |
 |---|---|---|
-| `waiting` | 等待扫码 | |
+| `waiting` | 等待扫码（平台返回未知状态码时 `message` 带上状态码/原文，前端显示在状态下方） | |
 | `scanned` | 已扫码，等待手机确认 | |
 | `confirmed` | 已确认，正在登录（插件若上报） | |
 | `success` | 登录成功；响应额外带 `account`（同 `GET /api/admin/accounts` 单条） | ✓ |
