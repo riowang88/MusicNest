@@ -20,8 +20,11 @@ import (
 // Client talks to YouTube's InnerTube API. It is safe for concurrent use.
 type Client struct {
 	httpClient *http.Client
+	cookieMu   sync.RWMutex
 	cookie     string
 	logger     bot.Logger
+	// persistFunc saves plugin config keys (cookie) to the config file.
+	persistFunc func(map[string]string) error
 
 	// visitorData is harvested from a youtube.com/watch page and sent as the
 	// X-Goog-Visitor-Id header on ANDROID_VR /player requests. Without it the
@@ -29,6 +32,20 @@ type Client struct {
 	// cached across calls and refreshed on demand.
 	visitorMu   sync.Mutex
 	visitorData string
+}
+
+// Cookie returns the current cookie header value ("" = anonymous).
+func (c *Client) Cookie() string {
+	c.cookieMu.RLock()
+	defer c.cookieMu.RUnlock()
+	return c.cookie
+}
+
+// SetCookie replaces the cookie at runtime (Web admin import).
+func (c *Client) SetCookie(cookie string) {
+	c.cookieMu.Lock()
+	c.cookie = strings.TrimSpace(cookie)
+	c.cookieMu.Unlock()
 }
 
 // NewClient builds a Client with the given request timeout.
@@ -118,8 +135,8 @@ func (c *Client) post(ctx context.Context, base, endpoint string, payload any, u
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Origin", "https://music.youtube.com")
 	req.Header.Set("X-Goog-Api-Format-Version", "1")
-	if c.cookie != "" {
-		req.Header.Set("Cookie", c.cookie)
+	if cookie := c.Cookie(); cookie != "" {
+		req.Header.Set("Cookie", cookie)
 	}
 	// Per-call overrides (e.g. the ANDROID_VR player call sends its own Origin and
 	// an X-Goog-Visitor-Id, and must NOT carry the music.youtube.com origin).

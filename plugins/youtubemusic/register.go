@@ -29,6 +29,7 @@ func buildContribution(cfg *config.Config, logger *logpkg.Logger) (*platformplug
 		timeoutSec = 20
 	}
 	client := NewClient(cookie, time.Duration(timeoutSec)*time.Second, logger)
+	client.persistFunc = func(pairs map[string]string) error { return cfg.PersistPluginConfig(platformName, pairs) }
 	if err := client.SetAPIProxy(cfg.ResolveAPIProxyConfig(platformName)); err != nil {
 		return nil, err
 	}

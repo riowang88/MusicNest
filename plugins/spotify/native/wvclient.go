@@ -1,6 +1,7 @@
 package native
 
 import (
+	"strings"
 	"context"
 	"fmt"
 	"net/http"
@@ -60,7 +61,25 @@ func NewWidevineClient(opts WidevineOptions) *WidevineClient {
 
 // Configured reports whether an sp_dc cookie is present.
 func (c *WidevineClient) Configured() bool {
-	return c != nil && c.spDC != ""
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.spDC != ""
+}
+
+// SetCookie replaces the sp_dc cookie at runtime (Web admin import) and drops
+// every token minted from the previous one.
+func (c *WidevineClient) SetCookie(spDC string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.spDC = strings.TrimSpace(spDC)
+	c.token, c.clientToken, c.tokenExpiry = "", "", time.Time{}
+	c.product, c.productAt = "", time.Time{}
 }
 
 // HasDevice reports whether a Widevine device was supplied at construction.
