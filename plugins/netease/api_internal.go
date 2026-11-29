@@ -130,8 +130,11 @@ func doJSONRequest[T any](ctx context.Context, data RequestData, option EAPIOpti
 	if err != nil {
 		return result, err
 	}
+	if apiErr := parseAPIError(body); apiErr != nil {
+		return result, apiErr
+	}
 	if err := json.Unmarshal([]byte(body), &result); err != nil {
-		return result, err
+		return result, fmt.Errorf("netease: decode %s response: %w", option.Path, err)
 	}
 	assignRawJSON(&result, body)
 	return result, nil

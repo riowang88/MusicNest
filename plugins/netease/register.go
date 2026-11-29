@@ -20,9 +20,11 @@ func buildContribution(cfg *config.Config, logger *logpkg.Logger) (*platformplug
 	if cfg == nil {
 		return nil, fmt.Errorf("config required")
 	}
-	musicU := cfg.GetPluginString("netease", "music_u")
+	// normalizeMusicU drops template placeholders so the legacy global key
+	// still applies when the plugin key was left as YOUR_MUSIC_U_COOKIE.
+	musicU := normalizeMusicU(cfg.GetPluginString("netease", "music_u"))
 	if musicU == "" {
-		musicU = cfg.GetString("MUSIC_U")
+		musicU = normalizeMusicU(cfg.GetString("MUSIC_U"))
 	}
 	spoofIP := true
 	if pluginCfg, ok := cfg.GetPluginConfig("netease"); ok {
