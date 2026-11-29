@@ -1,10 +1,10 @@
 // Download queue, live via SSE (/api/events, event "job").
 
 import { h, clear, fmtBytes, fmtDate, toast, debounce, QUALITY_LABEL } from '../ui.js';
-import { get, post, del, errorText } from '../api.js';
+import { get, post, del, errorText, ApiError } from '../api.js';
 import { state, emit, on, platformName } from '../store.js';
 import { eventsStatus } from '../events.js';
-import { notAvailable, errorNotice } from './common.js';
+import { pageError, errorNotice } from './common.js';
 
 const ACTIVE = new Set(['queued', 'running']);
 const STATUS_LABEL = { queued: '等待中', running: '下载中', done: '✓ 已入库', failed: '失败', canceled: '已取消', skipped: '✓ 已在库' };
@@ -40,6 +40,16 @@ on('sse:job', (d) => {
   if (d.type === 'job.failed') toast(`下载失败：${job.title || job.track_id}`, 'err');
 });
 
+// Failure reason: prefer a specific error_code (platform_auth_required,
+// unavailable, …) when the server sends one, else the message.
+function jobError(j) {
+  const code = j.error_code || j.error?.code;
+  const known = code && code !== 'download_failed' ? errorText(new ApiError(0, code, j.error?.message)) : '';
+  let msg = String(j.error?.message || '');
+  if (!known && /paid track|content unavailable/i.test(msg)) msg = '付费或下架曲目，无法下载';
+  return known && known !== msg ? `${known}${msg ? '：' + msg.slice(0, 200) : ''}` : msg.slice(0, 300) || '下载失败';
+}
+
 // ---- page ----
 export function downloadsPage(main) {
   let filter = '';
@@ -66,8 +76,7 @@ export function downloadsPage(main) {
       nextBefore = data.next_before || null;
       render();
     } catch (err) {
-      if (err.notAvailable) clear(list, notAvailable('下载队列'));
-      else if (err.status !== 401) clear(list, errorNotice(err));
+      if (err.status !== 401) clear(list, pageError(err, '下载队列'));
     }
   }
 
@@ -96,9 +105,10 @@ export function downloadsPage(main) {
     const pct = j.progress?.total ? Math.min(100, Math.round((j.progress.written / j.progress.total) * 100)) : 0;
     const label = STATUS_LABEL[j.status] || j.status;
     const statusColor = j.status === 'failed' ? 'danger' : (j.status === 'done' || j.status === 'skipped') ? 'good' : 'accent';
-    const right = j.status === 'running'
-      ? `${pct}%${j.progress?.total ? ` · ${fmtBytes(j.progress.written)} / ${fmtBytes(j.progress.total)}` : ''}`
-      : label;
+    // total is 0 while unknown: show bytes so far instead of a stuck 0%.
+    const right = j.status !== 'running' ? label
+      : j.progress?.total ? `${pct}% · ${fmtBytes(j.progress.written)} / ${fmtBytes(j.progress.total)}`
+      : j.progress?.written ? `已下载 ${fmtBytes(j.progress.written)}` : '准备中…';
     return h('div.job.tile', { dataset: { id: j.id } },
       h('div.body',
         h('div.head',
@@ -106,8 +116,8 @@ export function downloadsPage(main) {
             h('span.muted', { style: { fontSize: '14px' } }, ' · ' + [j.artist, platformName(j.platform), QUALITY_LABEL[j.quality] || j.quality].filter(Boolean).join(' · '))),
           h('span.' + statusColor, { style: { fontSize: '14px', fontWeight: 700 } }, right)),
         ACTIVE.has(j.status) ? h('div.progress', { role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('div', { style: { width: (j.status === 'queued' ? 0 : pct) + '%' } })) : null,
-        j.error ? h('div', { style: { marginTop: '8px', lineHeight: 1.5 } }, errorText({ message: j.error.message, code: j.error.code })) : null,
-        j.album ? h('div.muted', { style: { fontSize: '13px', marginTop: '6px' } }, j.album) : null,
+        j.error && j.status !== 'canceled' ? h('div', { style: { marginTop: '8px', lineHeight: 1.5, wordBreak: 'break-word' }, title: j.error?.message || '' }, jobError(j)) : null,
+        j.path ? h('div.path', j.path) : (j.album ? h('div.muted', { style: { fontSize: '13px', marginTop: '6px' } }, j.album) : null),
         h('div.muted', { style: { fontSize: '12px', marginTop: '4px' } }, fmtDate(j.updated_at || j.created_at))),
       h('div.row',
         ACTIVE.has(j.status) ? h('button.btn', { type: 'button', onClick: () => cancel(j) }, '取消') : null,

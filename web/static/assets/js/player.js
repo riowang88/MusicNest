@@ -232,19 +232,29 @@ function onlineURL(item, proxy) {
 }
 
 /**
- * Probe /api/play without following the redirect: a 302 shows up as an
- * opaque redirect (direct CDN link); a 200/206 is the NAS proxy; an error
- * response carries the JSON reason (<audio> alone could not tell us).
+ * Ask /api/play which path it will take. Preferred: `?resolve=1` returns JSON
+ * {mode, url} without touching the CDN. A server without resolve support
+ * ignores the parameter, so fall back to reading the plain response without
+ * following the redirect: a 302 shows up as an opaque redirect (direct CDN
+ * link); a 200/206 carries X-MusicNest-Play-Mode (library | proxy). Error
+ * responses carry the JSON reason that <audio> alone could not tell us.
  */
 async function probe(url) {
   probeAbort?.abort();
   const ctl = new AbortController();
   probeAbort = ctl;
-  const res = await fetch(url, { redirect: 'manual', headers: { Range: 'bytes=0-1' }, signal: ctl.signal, credentials: 'same-origin' });
+  const probeURL = url + (url.includes('?') ? '&' : '?') + 'resolve=1';
+  const res = await fetch(probeURL, { redirect: 'manual', headers: { Range: 'bytes=0-1' }, signal: ctl.signal, credentials: 'same-origin' });
   if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
     return 'direct';
   }
   if (res.ok) {
+    if ((res.headers.get('content-type') || '').includes('application/json')) {
+      try {
+        const data = await res.json();
+        if (data && typeof data.mode === 'string') return data.mode;
+      } catch { /* fall through */ }
+    }
     const mode = res.headers.get('X-MusicNest-Play-Mode') || 'proxy';
     ctl.abort(); // drop the body; <audio> makes its own request
     return mode;
@@ -308,7 +318,7 @@ async function loadLyrics(item, token) {
     if (item.kind === 'library') {
       data = await get(`/library/tracks/${encodeURIComponent(item.libraryId)}/lyrics`, { format: 'json' }, { quiet401: true });
     } else {
-      data = await get(`/lyrics/${trackPath(item.platform, item.trackId)}`, null, { quiet401: true });
+      data = await get(`/lyrics/${trackPath(item.platform, item.trackId)}`, { format: 'json' }, { quiet401: true });
     }
     if (token !== loadToken) return;
     s.lyrics = normalizeLyrics(data);
@@ -403,7 +413,7 @@ export const _audio = audio;
 export function sourceLabel(snap = snapshot()) {
   const cur = snap.current;
   if (!cur) return '';
-  if (snap.mode === 'local' || cur.kind === 'library') {
+  if (snap.mode === 'local' || snap.mode === 'library' || cur.kind === 'library') {
     return ['本地', (cur.format || '').toUpperCase()].filter(Boolean).join(' · ');
   }
   if (snap.mode === 'direct') return '在线 · 官方直链';

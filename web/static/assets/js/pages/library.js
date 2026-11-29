@@ -5,10 +5,10 @@ import { get, del, errorText } from '../api.js';
 import { on, isAdmin } from '../store.js';
 import { navigate } from '../router.js';
 import * as P from '../player.js';
-import { addToPlaylistDialog, markPlaying, notAvailable, errorNotice } from './common.js';
+import { addToPlaylistDialog, markPlaying, pageError, errorNotice } from './common.js';
 
 const PAGE = 100;
-const GROUP_LIMIT = 5000; // albums/artists are grouped client-side (no aggregate endpoint)
+const GROUP_LIMIT = 5000; // client-side grouping cap when the aggregate endpoints are missing
 
 export function libraryPage(main, { query }) {
   const view = ['tracks', 'albums', 'artists'].includes(query.get('view')) ? query.get('view') : 'tracks';
@@ -100,51 +100,98 @@ export function libraryPage(main, { query }) {
     }
   }
 
-  async function loadGroups() {
-    clear(body, h('div.empty', '加载中…'));
-    const data = await get('/library/tracks', { q, sort: 'artist', limit: GROUP_LIMIT, offset: 0 });
-    const tracks = data.tracks || [];
-    if (!tracks.length) { clear(body, h('div.tile.notice', '音乐库还是空的。')); return; }
-    if (view === 'albums') {
-      const map = new Map();
-      for (const t of tracks) {
-        const aa = t.album_artist || t.artist || '未知歌手';
-        const key = aa + '\u0000' + (t.album || '未知专辑');
-        if (!map.has(key)) map.set(key, { artist: aa, album: t.album || '未知专辑', tracks: [] });
-        map.get(key).tracks.push(t);
+  // Albums / artists: use the aggregate endpoints when the server has them
+  // (/api/library/albums, /api/library/artists); otherwise page through
+  // /api/library/tracks (limit ≤ 500) and group here.
+  async function fetchGroupsFromServer() {
+    try {
+      const data = await get('/library/' + view, { q, limit: 500 });
+      const list = data?.[view];
+      if (!Array.isArray(list)) return null;
+      if (view === 'albums') {
+        return list.map((a) => ({
+          album: a.album ?? a.title ?? a.name ?? '未知专辑',
+          artist: a.album_artist ?? a.artist ?? '未知歌手',
+          count: a.track_count ?? a.tracks ?? a.count ?? 0,
+          coverId: a.cover_track_id ?? a.first_track_id ?? a.track_id ?? null,
+          year: a.year || null,
+        }));
       }
-      const albums = [...map.values()];
-      summary.textContent = `${albums.length} 张专辑 · ${tracks.length} 首`;
-      clear(body, h('div.albums', albums.map((a) => {
-        const withCover = a.tracks.find((t) => t.has_cover !== false);
-        return h('button.album.tile', { type: 'button', onClick: () => navigate(`/library?album=${encodeURIComponent(a.album)}&artist=${encodeURIComponent(a.artist)}`) },
-          cover(withCover ? `/api/library/tracks/${withCover.id}/cover` : '', 160, 'art'),
-          h('div', h('div.at.ellipsis', a.album), h('div.aa.ellipsis', `${a.artist} · ${a.tracks.length} 首`)));
-      })));
-    } else {
-      const map = new Map();
-      for (const t of tracks) {
-        const aa = t.album_artist || t.artist || '未知歌手';
-        if (!map.has(aa)) map.set(aa, { name: aa, count: 0, albums: new Set(), cover: null });
+      return list.map((a) => ({
+        name: a.name ?? a.artist ?? '未知歌手',
+        count: a.track_count ?? a.tracks ?? a.count ?? 0,
+        albums: a.album_count ?? a.albums ?? null,
+        coverId: a.cover_track_id ?? a.first_track_id ?? null,
+      }));
+    } catch (err) {
+      if (err?.status === 404) return null; // endpoint not on this server yet
+      throw err;
+    }
+  }
+
+  async function groupClientSide() {
+    const tracks = [];
+    let total = 0;
+    for (let off = 0; off < GROUP_LIMIT; off += 500) {
+      const data = await get('/library/tracks', { q, sort: 'artist', limit: 500, offset: off });
+      const page = data.tracks || [];
+      total = data.total ?? page.length;
+      tracks.push(...page);
+      if (page.length < 500 || tracks.length >= total) break;
+    }
+    const map = new Map();
+    for (const t of tracks) {
+      const aa = t.album_artist || t.artist || '未知歌手';
+      if (view === 'albums') {
+        const key = aa + '\u0000' + (t.album || '未知专辑');
+        if (!map.has(key)) map.set(key, { album: t.album || '未知专辑', artist: aa, count: 0, coverId: null, year: t.year || null });
+        const g = map.get(key);
+        g.count++;
+        if (g.coverId == null && t.has_cover !== false) g.coverId = t.id;
+      } else {
+        if (!map.has(aa)) map.set(aa, { name: aa, count: 0, albumSet: new Set(), coverId: null });
         const g = map.get(aa);
         g.count++;
-        if (t.album) g.albums.add(t.album);
-        if (!g.cover && t.has_cover !== false) g.cover = `/api/library/tracks/${t.id}/cover`;
+        if (t.album) g.albumSet.add(t.album);
+        if (g.coverId == null && t.has_cover !== false) g.coverId = t.id;
       }
-      const artists = [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-      summary.textContent = `${artists.length} 位歌手 · ${tracks.length} 首`;
-      clear(body, h('div.stack.list-compact', artists.map((a) =>
+    }
+    const groups = [...map.values()];
+    for (const g of groups) if (g.albumSet) { g.albums = g.albumSet.size; delete g.albumSet; }
+    return { groups, truncated: total > tracks.length ? `只显示前 ${tracks.length} 首的分组（共 ${total} 首）` : '' };
+  }
+
+  // Album art fills its grid cell (CSS .album .art), not a fixed pixel box.
+  const fluid = (el) => { el.style.width = el.style.height = ''; return el; };
+
+  async function loadGroups() {
+    clear(body, h('div.empty', '加载中…'));
+    let groups = await fetchGroupsFromServer();
+    let truncated = '';
+    if (!groups) ({ groups, truncated } = await groupClientSide());
+    if (!groups.length) { clear(body, h('div.tile.notice', q ? `没有匹配「${q}」的${view === 'albums' ? '专辑' : '歌手'}` : '音乐库还是空的。')); return; }
+    const coverURL = (id) => (id != null ? `/api/library/tracks/${id}/cover` : '');
+    const tracksTotal = groups.reduce((n, g) => n + (g.count || 0), 0);
+    if (view === 'albums') {
+      summary.textContent = `${groups.length} 张专辑 · ${tracksTotal} 首`;
+      clear(body, h('div.albums', groups.map((a) =>
+        h('button.album.tile', { type: 'button', onClick: () => navigate(`/library?album=${encodeURIComponent(a.album)}&artist=${encodeURIComponent(a.artist)}`) },
+          fluid(cover(coverURL(a.coverId), 160, 'art')),
+          h('div', h('div.at.ellipsis', a.album), h('div.aa.ellipsis', [a.artist, a.year, `${a.count} 首`].filter(Boolean).join(' · ')))))));
+    } else {
+      groups.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+      summary.textContent = `${groups.length} 位歌手 · ${tracksTotal} 首`;
+      clear(body, h('div.stack.list-compact', groups.map((a) =>
         h('a.track.tile', { href: `/library?artist=${encodeURIComponent(a.name)}` },
-          cover(a.cover, 48),
-          h('div.meta', h('div.t.ellipsis', a.name), h('div.a', `${a.albums.size} 张专辑 · ${a.count} 首`)),
+          cover(coverURL(a.coverId), 48),
+          h('div.meta', h('div.t.ellipsis', a.name), h('div.a', [a.albums != null ? `${a.albums} 张专辑` : '', `${a.count} 首`].filter(Boolean).join(' · '))),
           h('span.accent', '›')))));
     }
-    if (data.total > tracks.length) body.append(h('div.muted', `只显示前 ${tracks.length} 首的分组（共 ${data.total} 首）`));
+    if (truncated) body.append(h('div.muted', truncated));
   }
 
   function showErr(err) {
-    if (err?.notAvailable) clear(body, notAvailable('音乐库'));
-    else if (err?.status !== 401) clear(body, errorNotice(err));
+    if (err?.status !== 401) clear(body, pageError(err, '音乐库'));
   }
 
   const reload = () => ((view === 'tracks' || artist || album) ? loadTracks() : loadGroups()).catch(showErr);

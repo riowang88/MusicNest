@@ -72,7 +72,7 @@ export const del = (p, query, opts) => api(p, { ...opts, method: 'DELETE', query
 /** Human-readable message for an error, in Chinese where we know the code. */
 export function errorText(err) {
   if (!(err instanceof ApiError)) return String(err?.message || err);
-  if (err.notAvailable) return '该功能后端暂未提供';
+  if (err.notAvailable) return '服务器不支持该接口（请升级 MusicNest）';
   const map = {
     network: '无法连接到服务器',
     unauthorized: '请先登录',
@@ -90,9 +90,14 @@ export function errorText(err) {
     not_supported: '平台不支持该操作',
     setting_env_locked: '该设置被环境变量锁定',
     upstream_error: '平台接口出错',
+    library_disabled: '音乐库未启用（检查 LibraryDir 配置）',
+    job_active: '任务仍在进行中',
+    download_failed: '下载失败',
+    canceled: '已取消',
+    not_found: '没有找到',
   };
   const base = map[err.code];
-  if (base && err.code === 'upstream_error') return `${base}：${err.message}`;
+  if (base && (err.code === 'upstream_error' || err.code === 'download_failed')) return `${base}：${err.message}`;
   return base || err.message || `HTTP ${err.status}`;
 }
 

@@ -213,12 +213,13 @@ const ACTION_LABEL = {
   'account.cookie_import': '导入 Cookie',
   'account.cookie_check': '检查 Cookie',
   'settings.update': '修改设置',
+  'library.delete': '删除音乐库曲目',
 };
 
 async function audit(body) {
   const list = h('div.tile.card', { style: { gap: 0 } });
   const more = h('div.row', { style: { justifyContent: 'center' } });
-  clear(body, head('操作日志', '管理员登录、Cookie 导入与检查、设置修改。不含 Cookie 或密码明文。'), list, more);
+  clear(body, head('操作日志', '管理员登录、Cookie 导入与检查、设置修改、删除音乐库曲目。不含 Cookie 或密码明文。'), list, more);
   let before = null;
   let first = true;
   async function page() {
