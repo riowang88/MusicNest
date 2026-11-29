@@ -21,6 +21,7 @@ import (
 	"github.com/liuran001/MusicBot-Go/bot/recognize"
 	"github.com/liuran001/MusicBot-Go/bot/telegram"
 	"github.com/liuran001/MusicBot-Go/bot/telegram/handler"
+	"github.com/liuran001/MusicBot-Go/bot/web"
 	"github.com/liuran001/MusicBot-Go/bot/worker"
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
@@ -48,6 +49,7 @@ type App struct {
 	botHandler               *th.BotHandler
 	musicHandler             *handler.MusicHandler
 	debug                    *debugServer
+	web                      *web.Server
 }
 
 func registerContribution(
@@ -341,6 +343,10 @@ func (a *App) Start(ctx context.Context) error {
 		} else {
 			a.debug = debug
 		}
+	}
+
+	if err := a.startWeb(ctx); err != nil {
+		return err
 	}
 
 	// Start recognition service first
@@ -1034,6 +1040,8 @@ func (a *App) Shutdown(ctx context.Context) error {
 		a.Logger.Warn("failed to stop pprof listener", "error", err)
 	}
 	a.debug = nil
+
+	a.shutdownWeb(ctx)
 
 	if a.botHandler != nil {
 		if err := a.botHandler.StopWithContext(ctx); err != nil {
