@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/liuran001/MusicBot-Go/bot/ai"
 	"github.com/liuran001/MusicBot-Go/bot/platform"
@@ -33,8 +34,18 @@ func (h *harness) withRadio(rec *fakeRecommender) {
 	h.srv.Close()
 	opts := h.srv.opts
 	opts.AIFactory = func(ai.Config) (ai.Recommender, error) { return rec, nil }
+	upstream := h.upstream.URL
+	opts.Platforms.Register(&fakePlatform{
+		name: "fakeradio",
+		info: func() *platform.DownloadInfo { return &platform.DownloadInfo{URL: upstream + "/direct.mp3", Format: "mp3"} },
+		tracks: []platform.Track{
+			{ID: "ring", Title: "Song", Artists: []platform.Artist{{Name: "Artist"}}, Duration: 40 * time.Second},
+			{ID: "1", Title: "Song", Artists: []platform.Artist{{Name: "Artist"}}, Duration: 3 * time.Minute},
+		},
+	})
 	h.srv = New(opts)
 	h.ts = httptestServer(h.t, h.srv)
+	h.cfg.values["DefaultPlatform"] = "fakeradio"
 	h.cfg.values["AIProvider"] = "anthropic"
 	h.cfg.values["AIAPIKey"] = "sk-test"
 }
@@ -58,8 +69,31 @@ func TestNormalizeAndMatch(t *testing.T) {
 	medley := matchScore(&platform.Track{Title: "晴天+告白气球", Artists: []platform.Artist{{Name: "周杰伦"}}}, sug)
 	live := matchScore(&platform.Track{Title: "晴天 (2011音乐万万岁现场)", Artists: []platform.Artist{{Name: "周杰伦"}}}, sug)
 	dj := matchScore(&platform.Track{Title: "晴天 (DJ阿喜版)", Artists: []platform.Artist{{Name: "周杰伦"}}}, sug)
-	if !(orig > live && orig > dj && orig > medley && orig >= 100) {
+	if sp := matchScore(&platform.Track{Title: "晴天(1.1x版)", Artists: []platform.Artist{{Name: "周杰伦"}}}, sug); sp != 0 {
+		t.Fatalf("sped-up version accepted: %d", sp)
+	}
+	if dj != 0 {
+		t.Fatalf("DJ remix accepted: %d", dj)
+	}
+	if !(orig > live && orig > medley && orig >= 100) {
 		t.Fatalf("scores: orig %d live %d dj %d medley %d", orig, live, dj, medley)
+	}
+	tv := matchScore(&platform.Track{Title: "晴天 (2012四川卫视跨年晚会)", Artists: []platform.Artist{{Name: "周杰伦"}}}, sug)
+	tme := matchScore(&platform.Track{Title: "晴天", Artists: []platform.Artist{{Name: "周杰伦"}, {Name: "TME live"}}}, sug)
+	if !(orig > tv && orig > tme) {
+		t.Fatalf("scores: orig %d tv %d tme %d", orig, tv, tme)
+	}
+	karaokeAlbum := matchScore(&platform.Track{Title: "晴天", Artists: []platform.Artist{{Name: "周杰伦"}}, Album: &platform.Album{Title: "K歌情人派对"}}, sug)
+	ringtone := matchScore(&platform.Track{Title: "晴天", Artists: []platform.Artist{{Name: "周杰伦"}}, Duration: 52 * time.Second}, sug)
+	karaoke := matchScore(&platform.Track{Title: "晴天(KARAOKE版)", Artists: []platform.Artist{{Name: "周杰伦"}}}, sug)
+	if !(orig > karaokeAlbum && orig > karaoke) || ringtone != 0 {
+		t.Fatalf("scores: orig %d karaokeAlbum %d karaoke %d ringtone %d", orig, karaokeAlbum, karaoke, ringtone)
+	}
+	if acc := matchScore(&platform.Track{Title: "阳光宅男(伴奏)", Artists: []platform.Artist{{Name: "周杰伦"}}}, ai.Suggestion{Title: "阳光宅男", Artist: "周杰伦"}); acc != 0 {
+		t.Fatalf("accompaniment accepted: %d", acc)
+	}
+	if acc := matchScore(&platform.Track{Title: "光年之外(live|伴奏)", Artists: []platform.Artist{{Name: "邓紫棋"}}}, ai.Suggestion{Title: "光年之外", Artist: "邓紫棋"}); acc != 0 {
+		t.Fatalf("live accompaniment accepted: %d", acc)
 	}
 	if medley != 0 {
 		t.Fatalf("medley should not count as the song: %d", medley)
@@ -119,7 +153,7 @@ func TestRadioNextVerifiesSuggestions(t *testing.T) {
 	body := map[string]any{"seed": map[string]any{"type": "track", "title": "晴天", "artist": "周杰伦"}, "count": 3}
 	var resp radioResponse
 	decodeInto(t, expectStatus(t, h.do("POST", "/api/radio/next", body, h.csrf(s), s), http.StatusOK, ""), &resp)
-	if len(resp.Tracks) != 1 || resp.Tracks[0].Track.Platform != "fakedirect" || resp.Tracks[0].Track.ID != "1" ||
+	if len(resp.Tracks) != 1 || resp.Tracks[0].Track.Platform != "fakeradio" || resp.Tracks[0].Track.ID != "1" ||
 		resp.Tracks[0].Source != "online" || resp.Tracks[0].Reason != "相近" {
 		t.Fatalf("tracks: %+v", resp.Tracks)
 	}
@@ -184,5 +218,21 @@ func TestAIConfigAdmin(t *testing.T) {
 	decodeInto(t, expectStatus(t, h.do("POST", "/api/admin/ai/test", nil, h.csrf(admin), admin), http.StatusOK, ""), &res)
 	if res["ok"] != true {
 		t.Fatalf("test: %v", res)
+	}
+}
+
+func TestAIHTTPClientNoHeaderTimeoutBehindProxy(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.values["AIProxy"] = "http://127.0.0.1:7892"
+	c, err := h.srv.aiHTTPClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok || tr.Proxy == nil {
+		t.Fatalf("expected a proxied *http.Transport, got %T", c.Transport)
+	}
+	if tr.ResponseHeaderTimeout != 0 || c.Timeout != aiTimeout {
+		t.Fatalf("header timeout %v, client timeout %v", tr.ResponseHeaderTimeout, c.Timeout)
 	}
 }

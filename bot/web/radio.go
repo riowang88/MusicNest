@@ -105,7 +105,46 @@ func looseEqual(a, b string) bool {
 // variantMarkers flag covers, live cuts, remixes and other non-original
 // versions in a hit's title.
 var variantMarkers = []string{"live", "现场", "演唱会", "dj", "remix", "伴奏", "纯音乐", "instrumental", "cover", "翻唱",
-	"翻自", "版", "片段", "铃声", "加速", "降调", "倍速", "karaoke", "inst", "demo", "钢琴", "acoustic", "mix", "串烧", "电台", "+"}
+	"翻自", "版", "片段", "铃声", "加速", "降调", "倍速", "karaoke", "inst", "demo", "钢琴", "acoustic", "mix", "串烧", "电台", "+",
+	"晚会", "卫视", "跨年", "频道", "cctv", "春晚", "tme", "音乐节", "节目"}
+
+// albumVariantMarkers flag albums that hold live, TV, karaoke or compilation
+// cuts rather than the studio original.
+var albumVariantMarkers = []string{"演唱会", "live", "现场", "卫视", "春晚", "晚会", "音乐汇", "好声音", "歌手", "k歌", "ktv",
+	"伴奏", "dj", "remix", "超现场", "音乐会", "跨年", "节目", "热搜", "抖音", "翻唱", "cover"}
+
+func hasAlbumVariantMarker(album string) bool {
+	a := strings.ToLower(album)
+	for _, m := range albumVariantMarkers {
+		if strings.Contains(a, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// noVocalMarkers mark versions a radio must never queue: accompaniment,
+// karaoke, instrumentals, ringtones, clips, DJ remixes and covers. Unlike variantMarkers these
+// reject the hit outright instead of lowering its score.
+var noVocalMarkers = []string{"伴奏", "karaoke", "ktv", "纯音乐", "instrumental", "inst.", "(inst", "（inst", "off vocal",
+	"铃声", "片段", "试听", "钢琴版", "八音盒", "music box",
+	// Remixes and covers change the song too much for a radio built on taste.
+	"dj", "remix", "翻唱", "翻自", "cover", "串烧", "改编",
+	// Sped-up / pitch-shifted uploads ("1.1x版", "加速版").
+	"x版", "加速", "降调", "升调", "倍速", "慢速", "0.8x", "1.2x", "1.5x"}
+
+func hasNoVocalMarker(s string) bool {
+	l := strings.ToLower(s)
+	for _, m := range noVocalMarkers {
+		if strings.Contains(l, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// minRadioTrackDuration drops ringtones and preview clips.
+const minRadioTrackDuration = 90 * time.Second
 
 func hasVariantMarker(title string) bool {
 	t := strings.ToLower(title)
@@ -150,8 +189,24 @@ func matchScore(t *platform.Track, sug ai.Suggestion) int {
 			return 0
 		}
 	}
-	if hasVariantMarker(t.Title) && !hasVariantMarker(sug.Title) {
+	if hasNoVocalMarker(t.Title) && !hasNoVocalMarker(sug.Title) {
+		return 0
+	}
+	if t.Album != nil && hasNoVocalMarker(t.Album.Title) && !hasNoVocalMarker(sug.Title) {
+		return 0
+	}
+	names := make([]string, 0, len(t.Artists))
+	for _, a := range t.Artists {
+		names = append(names, a.Name)
+	}
+	if (hasVariantMarker(t.Title) || hasVariantMarker(strings.Join(names, " "))) && !hasVariantMarker(sug.Title) {
 		score -= 50
+	}
+	if t.Album != nil && hasAlbumVariantMarker(t.Album.Title) {
+		score -= 30
+	}
+	if t.Duration > 0 && t.Duration < minRadioTrackDuration {
+		return 0
 	}
 	return max(score, 0)
 }
@@ -287,12 +342,22 @@ func (s *Server) radioPrompt(seedType string, seeds []seedSong, t *taste, avoid 
 // library first, then each search platform in order. Suggestions the model
 // made up simply find no match and are dropped.
 func (s *Server) resolveSuggestion(ctx context.Context, sug ai.Suggestion) (*radioTrack, bool) {
+	// The library is scored like search hits (title, artist, version markers,
+	// album, duration): a downloaded clip or live cut must not beat an
+	// original found online. An exact original in the library wins outright.
+	var best *radioTrack
+	bestScore := 0
 	if s.libraryEnabled() {
 		rows, _, err := s.opts.Data.ListLibraryTracksFiltered(ctx, db.LibraryTrackQuery{Q: sug.Title, Limit: 20})
 		if err == nil {
 			for _, row := range rows {
-				t := platform.Track{Title: row.Title, Artists: []platform.Artist{{Name: row.Artist}}}
-				if !trackMatches(&t, sug) {
+				t := platform.Track{Title: row.Title, Artists: []platform.Artist{{Name: row.Artist}},
+					Duration: time.Duration(row.DurationSec) * time.Second}
+				if row.Album != "" {
+					t.Album = &platform.Album{Title: row.Album}
+				}
+				sc := matchScore(&t, sug)
+				if sc <= bestScore {
 					continue
 				}
 				if _, _, err := s.libraryFile(row.RelPath); err != nil {
@@ -303,14 +368,16 @@ func (s *Server) resolveSuggestion(ctx context.Context, sug ai.Suggestion) (*rad
 				if row.Album != "" {
 					dto.Album = &albumDTO{Title: row.Album}
 				}
-				return &radioTrack{Track: dto, Reason: sug.Reason, Source: "library"}, true
+				best, bestScore = &radioTrack{Track: dto, Reason: sug.Reason, Source: "library"}, sc
 			}
+		}
+		if bestScore >= 100 {
+			return best, true
 		}
 	}
 	keyword := strings.TrimSpace(sug.Title + " " + sug.Artist)
 	deadline := time.Now().Add(25 * time.Second)
-	var best *radioTrack
-	bestScore, platformsTried := 0, 0
+	platformsTried := 0
 	for _, name := range s.searchOrder() {
 		if _, drm := drmPlatforms[name]; drm {
 			continue
@@ -345,7 +412,37 @@ func (s *Server) resolveSuggestion(ctx context.Context, sug ai.Suggestion) (*rad
 		sort.SliceStable(cands, func(a, b int) bool { return cands[a].score > cands[b].score })
 		for _, c := range cands[:min(len(cands), 5)] {
 			h := &hits[c.i]
-			if !s.playableOnline(ctx, name, h.ID, "") {
+			// Some platforms (kuwo) strip version suffixes such as
+			// "(KARAOKE版)" or "(铃声)" from search titles; the detail has
+			// the full title, so score again on it.
+			if detail, err := s.getFetcher().Track(ctx, s.opts.Platforms, name, h.ID); err == nil && detail != nil {
+				sc := c.score
+				if detail.Title != "" && hasVariantMarker(detail.Title) && !hasVariantMarker(h.Title) && !hasVariantMarker(sug.Title) {
+					sc -= 50
+				}
+				if detail.Album != nil && hasAlbumVariantMarker(detail.Album.Title) && (h.Album == nil || !hasAlbumVariantMarker(h.Album.Title)) {
+					sc -= 30
+				}
+				if detail.Duration > 0 && detail.Duration < minRadioTrackDuration {
+					sc = 0
+				}
+				if (hasNoVocalMarker(detail.Title) || detail.Album != nil && hasNoVocalMarker(detail.Album.Title)) && !hasNoVocalMarker(sug.Title) {
+					sc = 0
+				}
+				if sc <= bestScore || sc <= 0 {
+					continue
+				}
+				c.score = sc
+				merged := *h
+				if detail.Title != "" && looseEqual(normalizeName(detail.Title), normalizeName(h.Title)) {
+					merged.Title = detail.Title // show the real title, suffix included
+				}
+				if detail.Album != nil && detail.Album.Title != "" {
+					merged.Album = detail.Album
+				}
+				h = &merged
+			}
+			if !s.radioPlayable(ctx, name, h) {
 				continue
 			}
 			s.rememberTrack(name, h.ID, h)
@@ -357,6 +454,37 @@ func (s *Server) resolveSuggestion(ctx context.Context, sug ai.Suggestion) (*rad
 		}
 	}
 	return best, best != nil
+}
+
+// radioPlayable is playableOnline plus a preview check: when the platform
+// reports size and bitrate, the audio they describe must cover most of the
+// track. A paid track often resolves to a 30–60 s preview that would
+// otherwise pass.
+func (s *Server) radioPlayable(ctx context.Context, platName string, t *platform.Track) bool {
+	if !s.playableOnline(ctx, platName, t.ID, "") {
+		return false
+	}
+	if t.Duration <= 0 {
+		return true
+	}
+	fallback := s.cfgString("OnlinePlayQuality")
+	if fallback == "" {
+		fallback = "high"
+	}
+	quality, err := s.parseQualityOr("", fallback)
+	if err != nil {
+		return true
+	}
+	info, err := s.getFetcher().DownloadInfo(ctx, s.opts.Platforms, platName, t.ID, quality) // cached by playableOnline
+	if err != nil || info == nil || info.Size <= 0 || info.Bitrate <= 0 {
+		return true
+	}
+	bps := float64(info.Bitrate)
+	if bps < 10000 { // kbps
+		bps *= 1000
+	}
+	audio := time.Duration(float64(info.Size) * 8 / bps * float64(time.Second))
+	return audio >= t.Duration*6/10
 }
 
 func (s *Server) handleRadioStatus(w http.ResponseWriter, r *http.Request) {

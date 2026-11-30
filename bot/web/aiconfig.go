@@ -43,7 +43,15 @@ func (s *Server) aiHTTPClient() (*http.Client, error) {
 		return nil, err
 	}
 	if client == nil {
-		client = &http.Client{Timeout: aiTimeout}
+		return &http.Client{Timeout: aiTimeout}, nil
+	}
+	// The shared proxy transport caps ResponseHeaderTimeout at 10 s, but a
+	// non-streaming completion sends its headers only after the whole answer
+	// is generated (often 10–30 s). Rely on the client timeout instead.
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		tr = tr.Clone()
+		tr.ResponseHeaderTimeout = 0
+		client = &http.Client{Transport: tr, Timeout: aiTimeout}
 	}
 	return client, nil
 }
