@@ -167,6 +167,11 @@ Telegram 是可选的：`BOT_TOKEN` 留空（或保留模板占位值 `YOUR_BOT_
 | `ListenerPassword` | `MUSICBOT_LISTENERPASSWORD` | 空 | 听众登录密码 |
 | `WebAuthMode` | `MUSICBOT_WEBAUTHMODE` | `all` | `all` 打开页面就要登录；`admin` 搜索、播放、下载免登录，只有管理要密码（只建议局域网） |
 | `WebTrustedProxies` | `MUSICBOT_WEBTRUSTEDPROXIES` | 空 | 可信反向代理 / 隧道地址（IP 或 CIDR，逗号分隔）。只有来自这些地址的请求才读 `CF-Connecting-IP` / `X-Forwarded-For` 作为真实 IP，用于登录限速和审计 |
+| `AIProvider` | `MUSICBOT_AIPROVIDER` | `off` | AI 电台接口：`off` / `openai`（任何 OpenAI 兼容接口）/ `anthropic` |
+| `AIBaseURL` | `MUSICBOT_AIBASEURL` | 空 | 接口地址；`openai` 默认 `https://api.openai.com/v1`，`anthropic` 留空为官方地址 |
+| `AIAPIKey` | `MUSICBOT_AIAPIKEY` | 空 | API Key，也可在「管理 › AI 电台」填写 |
+| `AIModel` | `MUSICBOT_AIMODEL` | 空 | 模型名；`openai` 必填，`anthropic` 留空默认 `claude-opus-5-5` |
+| `AIProxy` | `MUSICBOT_AIPROXY` | 空 | 留空跟随全局 API 代理；`direct` 直连；或代理 URL |
 | `ListenerAPIKey` | `MUSICBOT_LISTENERAPIKEY` | 空 | 听众 API Key，只能访问听众接口 |
 | `OnlinePlayQuality` | `MUSICBOT_ONLINEPLAYQUALITY` | `high` | 在线播放音质：`standard` / `high` / `lossless` / `hires` |
 | `WebDefaultQuality` | `MUSICBOT_WEBDEFAULTQUALITY` | `lossless` | Web 端下载入库的默认音质，取值同上 |

@@ -171,6 +171,11 @@
 | 3a | PATCH | `/api/admin/settings` | admin |
 | 3a | GET | `/api/admin/audit` | admin |
 | pw | POST | `/api/admin/password` | admin |
+| ai | GET / PUT | `/api/admin/ai` | admin |
+| ai | POST | `/api/admin/ai/test` | admin |
+| ai | POST / GET | `/api/history` | listener（需音乐库） |
+| ai | GET | `/api/radio/status` | listener（需音乐库） |
+| ai | POST | `/api/radio/next` | listener（需音乐库） |
 
 ---
 
@@ -947,3 +952,28 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 `limit` 默认 50、上限 200；按 `id` 倒序。`next_before` 为 `null` 表示没有更早的记录。
 
 `action` 取值：`auth.login`、`auth.login_failed`、`auth.logout`、`account.cookie_import`、`account.cookie_check`、`settings.update`、`library.delete`。
+
+## 12. AI 电台 `ai`
+
+### 播放记录 `POST /api/history` — listener + CSRF → `204`
+
+`{"platform","id","title","artist","album","event","position_sec","duration_sec","source"}`。`event` ∈ `play`（开始播放）/ `complete`（听到 80% 以上或播完）/ `skip`（30 秒内切走）/ `like` / `dislike`；`source` 为 `radio` 表示由电台加入。MusicNest 没有多用户，记录全实例共用。`GET /api/history?limit=&before=` 倒序返回 `{"events": [...]}`。
+
+### `POST /api/radio/next` — listener + CSRF
+
+请求 `{"seed": {"type": "track|playlist|library|history", "title", "artist", "id"}, "count": 8, "exclude": [{"title","artist"}]}`。
+
+- `track` 需要 `title`（`artist` 建议带上）；`playlist` 的 `id` 是本地歌单 id；`history` 播放记录不足 20 条时退化为 `library`（音乐库随机 15 首）。
+- 服务端把种子、近 60 天的口味（喜欢 / 听完加分，跳过 / 不喜欢减分，14 天半衰）和要避开的歌发给 AI，要求返回 `{"songs":[{"title","artist","reason"}]}`。
+- 每首建议先查音乐库，再按 `searchOrder()` 搜最多 3 个平台；标题和歌手都对上才算命中，原版优先于 Live / DJ / 翻唱 / 串烧，最后要 `/api/play` 能直接播放（跳过 DRM、付费不可播）。编造的歌搜不到会被丢弃。凑够 `count` 就返回；命中不到一半时再请求一轮（最多 2 轮）。
+- 返回 `{"seed_type","tracks":[{"track": Track, "reason", "source": "library|online"}],"suggested","matched","rounds"}`。
+- 错误：`503 ai_disabled`（未开启或配置不完整）、`502 ai_upstream_error`（AI 接口报错，`message` 为中文原因）、`400 bad_request`（种子无效、歌单为空、没有记录也没有音乐库）。
+
+### `GET /api/radio/status` — listener
+
+`{"enabled", "provider", "history_events"}`，前端据此显示电台入口。
+
+### `GET|PUT /api/admin/ai`、`POST /api/admin/ai/test` — admin
+
+GET 返回 `{"provider","base_url","model","proxy","api_key": {"configured","masked","length"},"env_locked":{...},"defaults":{...}}`，不返回 Key 明文和代理密码。PUT 接受同名字段；`api_key` 为空或不传则保留原值，`clear_api_key: true` 清除；代理 URL 不带密码且主机不变时保留原密码。被环境变量锁定的字段返回 `409 setting_env_locked`。test 用已保存的设置请求一次 AI，返回 `{"ok","elapsed_ms","songs"}`。审计只记录改了哪些字段名。
+
