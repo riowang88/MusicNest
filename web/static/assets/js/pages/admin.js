@@ -1,14 +1,16 @@
 // Admin: platform accounts, settings, API key, audit log. Admin sessions only.
 
-import { h, clear, icon, toast, modal, debounce, fmtDate, QUALITY_LABEL } from '../ui.js';
+import { h, clear, icon, toast, modal, confirmDialog, debounce, fmtDate, QUALITY_LABEL } from '../ui.js';
 import { get, post, patch, put, del, errorText, ApiError } from '../api.js';
 import { navigate } from '../router.js';
 import { errorNotice } from './common.js';
 import { platformName, platformInfo } from '../store.js';
+import { initRadio } from '../radio.js';
 
 const TABS = [
   ['accounts', '平台账号'],
   ['settings', '设置'],
+  ['ai', 'AI 电台'],
   ['apikey', 'API 密钥'],
   ['audit', '操作日志'],
 ];
@@ -20,7 +22,7 @@ export function adminPage(main, { params }) {
     h('div.subnav', { role: 'tablist', 'aria-label': '管理' }, TABS.map(([k, l]) =>
       h('button.chip', { type: 'button', role: 'tab', 'aria-selected': String(k === tab), 'aria-pressed': String(k === tab), onClick: () => navigate('/admin/' + k) }, l))),
     body);
-  const run = { accounts, settings, apikey, audit }[tab];
+  const run = { accounts, settings, ai: aiSettings, apikey, audit }[tab];
   run(body).catch((err) => {
     if (err instanceof ApiError && err.status === 403) clear(body, h('div.tile.notice', h('span.danger', '没有权限：需要管理员会话。')));
     else if (err?.status !== 401) clear(body, errorNotice(err));
@@ -550,6 +552,106 @@ function optionLabel(key, o) {
   return o;
 }
 
+// ---------- AI radio ----------
+
+const AI_PRESETS = [
+  ['DeepSeek', 'openai', 'https://api.deepseek.com/v1', 'deepseek-chat'],
+  ['通义千问', 'openai', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus'],
+  ['OpenRouter', 'openai', 'https://openrouter.ai/api/v1', ''],
+  ['Ollama（本地）', 'openai', 'http://NAS地址:11434/v1', ''],
+  ['Claude', 'anthropic', '', ''],
+];
+
+async function aiSettings(body) {
+  const lead = '根据当前歌曲、歌单或播放记录，让 AI 推荐风格相近的歌。推荐的每首歌都会先在各平台搜索，能找到、能播放的才放进队列。';
+  clear(body, head('AI 电台', lead), h('div.empty', '加载中…'));
+  let data = await get('/admin/ai');
+  render();
+
+  function render() {
+    const locked = data.env_locked || {};
+    const lockNote = (k) => locked[k] ? h('span.tag', { title: '环境变量 MUSICBOT_' + k.toUpperCase() }, icon('lock', 12), '由环境变量设置') : null;
+    const provider = h('select.field', { id: 'ai-provider', disabled: locked.AIProvider },
+      [['off', '关闭'], ['openai', 'OpenAI 兼容接口（DeepSeek、通义千问、OpenRouter、Ollama 等）'], ['anthropic', 'Anthropic Claude']]
+        .map(([v, l]) => h('option', { value: v, selected: v === data.provider }, l)));
+    const baseURL = h('input.field', { id: 'ai-base', value: data.base_url || '', disabled: locked.AIBaseURL, spellcheck: false, autocomplete: 'off' });
+    const model = h('input.field', { id: 'ai-model', value: data.model || '', disabled: locked.AIModel, spellcheck: false, autocomplete: 'off' });
+    const key = h('input.field', { id: 'ai-key', type: 'password', disabled: locked.AIAPIKey, autocomplete: 'new-password',
+      placeholder: data.api_key?.configured ? `已保存 ${data.api_key.masked}（${data.api_key.length} 字符），留空不修改` : '粘贴 API Key' });
+    const proxy = h('input.field', { id: 'ai-proxy', value: data.proxy || '', disabled: locked.AIProxy, spellcheck: false, autocomplete: 'off',
+      placeholder: '留空：跟随全局 API 代理；direct：直连' });
+    const hints = () => {
+      const anth = provider.value === 'anthropic';
+      baseURL.placeholder = anth ? '留空：Anthropic 官方地址' : `留空：${data.defaults?.openai_base_url || 'https://api.openai.com/v1'}`;
+      model.placeholder = anth ? `留空：${data.defaults?.anthropic_model || ''}` : '必填，例如 deepseek-chat';
+    };
+    provider.addEventListener('change', hints);
+    hints();
+    const presets = h('div.row', { style: { gap: '8px' } }, h('span.muted', { style: { fontSize: '13px' } }, '常用：'),
+      AI_PRESETS.map(([label, p, b, m]) => h('button.chip', { type: 'button', onClick: () => {
+        provider.value = p; baseURL.value = b; model.value = m; hints(); (m ? key : model).focus();
+      } }, label)));
+    const result = h('div', { style: { fontSize: '14px', lineHeight: 1.6 } });
+    const save = h('button.btn.primary', { type: 'submit' }, '保存');
+    const test = h('button.btn', { type: 'button', onClick: runTest }, '测试连接');
+    const clearKey = data.api_key?.configured && !locked.AIAPIKey ? h('button.btn.danger', { type: 'button', onClick: async () => {
+      if (!await confirmDialog('清除 API Key', '清除后 AI 电台会停止工作，确定吗？', '清除')) return;
+      await submit({ clear_api_key: true });
+    } }, '清除 Key') : null;
+    const field = (id, label, input, hint, k) => h('div.setting.tile',
+      h('div', h('label.label', { for: id }, label), hint ? h('div.hint', hint) : null),
+      h('div.control', { style: { flex: '1 1 320px' } }, lockNote(k), (input.style.width = '100%', input)));
+
+    async function submit(extra = {}) {
+      const payload = { ...extra };
+      if (!locked.AIProvider) payload.provider = provider.value;
+      if (!locked.AIBaseURL) payload.base_url = baseURL.value;
+      if (!locked.AIModel) payload.model = model.value;
+      if (!locked.AIProxy) payload.proxy = proxy.value;
+      if (!locked.AIAPIKey && key.value.trim() && !extra.clear_api_key) payload.api_key = key.value.trim();
+      save.disabled = true;
+      try {
+        data = await put('/admin/ai', payload);
+        toast('已保存');
+        await initRadio();
+        render();
+      } catch (err) {
+        toast(`保存失败：${errorText(err)}`, 'err');
+        save.disabled = false;
+      }
+    }
+
+    async function runTest() {
+      test.disabled = true;
+      clear(result, h('span.muted', '正在请求 AI…（以已保存的设置为准）'));
+      try {
+        const r = await post('/admin/ai/test');
+        clear(result, h('div', `连接成功，用时 ${(r.elapsed_ms / 1000).toFixed(1)} 秒，AI 推荐了：`),
+          h('ul', { style: { margin: '4px 0 0', paddingLeft: '20px' } }, (r.songs || []).map((x) => h('li', `${x.title} — ${x.artist}`))));
+      } catch (err) {
+        clear(result, h('span.danger', `失败：${errorText(err)}`));
+      } finally {
+        test.disabled = false;
+      }
+    }
+
+    clear(body,
+      head('AI 电台', lead),
+      h('form.stack', { onSubmit: (e) => { e.preventDefault(); submit(); } },
+        presets,
+        field('ai-provider', '接口类型', provider, '', 'AIProvider'),
+        field('ai-base', '接口地址', baseURL, 'OpenAI 兼容接口填到 /v1 为止', 'AIBaseURL'),
+        field('ai-model', '模型', model, '', 'AIModel'),
+        field('ai-key', 'API Key', key, '只保存在 NAS 的配置文件里，页面和操作日志不显示', 'AIAPIKey'),
+        field('ai-proxy', '代理', proxy, '国外接口在 NAS 上可能需要代理', 'AIProxy'),
+        h('div.row', { style: { justifyContent: 'flex-end' } }, clearKey, test, save),
+        result),
+      h('div.tile.card', h('div.muted', { style: { fontSize: '13px', lineHeight: 1.6 } },
+        '开启后，种子歌曲、歌单里的部分歌名、最近喜欢/跳过的歌名和歌手会发送给你配置的 AI 服务，不发送账号、Cookie 或音频。',
+        h('br'), '播放记录全家共用一份（MusicNest 没有多用户），在任意设备上点「喜欢 / 不喜欢」都会影响推荐。')));
+  }
+}
+
 // ---------- API key ----------
 
 async function apikey(body) {
@@ -590,6 +692,7 @@ const ACTION_LABEL = {
   'account.qr_login': '扫码登录结果',
   'account.qr_cancel': '取消扫码登录',
   'settings.update': '修改设置',
+  'ai.config_update': '修改 AI 电台设置',
   'library.delete': '删除音乐库曲目',
 };
 

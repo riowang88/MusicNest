@@ -56,6 +56,11 @@ type DataStore interface {
 	DeletePlaylistItem(ctx context.Context, playlistID, itemID uint) (bool, error)
 	ReorderPlaylistItems(ctx context.Context, playlistID uint, itemIDs []uint) error
 	SyncPlaylistItems(ctx context.Context, playlistID uint, removeIDs []uint, add []db.PlaylistItemModel, update []db.PlaylistItemModel, syncedAt time.Time) error
+
+	AppendPlayEvent(ctx context.Context, e *db.PlayEventModel) error
+	ListPlayEvents(ctx context.Context, limit int, beforeID uint) ([]db.PlayEventModel, error)
+	ListPlayEventsSince(ctx context.Context, since time.Time, limit int) ([]db.PlayEventModel, error)
+	CountPlayEvents(ctx context.Context) (int64, error)
 }
 
 var _ DataStore = (*db.Repository)(nil)

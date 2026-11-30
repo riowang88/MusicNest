@@ -8,6 +8,7 @@ import * as theme from './theme.js';
 import { startEvents, stopEvents } from './events.js';
 import { mountPlayerBar } from './playerbar.js';
 import * as player from './player.js';
+import { initRadio } from './radio.js';
 import { loginPage } from './pages/login.js';
 import { searchPage } from './pages/search.js';
 import { libraryPage } from './pages/library.js';
@@ -46,6 +47,7 @@ async function afterLogin() {
   }
   buildShell();
   startEvents();
+  initRadio();
   refreshDownloadBadge();
   emit('auth', state.me);
 }

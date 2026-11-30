@@ -2,7 +2,8 @@
 
 import { h, clear, icon, iconButton, cover, fmtMs, toast, modal, artistNames, QUALITY_LABEL } from '../ui.js';
 import { get, post, errorText } from '../api.js';
-import { platformName, platformInfo, on } from '../store.js';
+import { platformName, platformInfo, on, state } from '../store.js';
+import { startRadio } from '../radio.js';
 import * as P from '../player.js';
 import { downloadQuality, downloadOnline } from '../download.js';
 
@@ -53,6 +54,8 @@ export function onlineTrackRow(track, opts = {}) {
         P.playNext(item);
         toast(`下一首播放：${track.title}`);
       }),
+      state.radioEnabled && !drm ? iconButton('wave', `以《${track.title}》开 AI 电台`, () => startRadio(
+        { type: 'track', platform: track.platform, id: String(track.id), title: track.title, artist: artistNames(track) }, track.title)) : null,
       opts.actions || null,
     ));
   markPlaying(row, item.key);

@@ -5,6 +5,7 @@ package web
 import (
 	"context"
 	"errors"
+	"github.com/liuran001/MusicBot-Go/bot/ai"
 	"net"
 	"net/http"
 	"strings"
@@ -82,6 +83,8 @@ type Options struct {
 	Static http.Handler
 	// Now overrides the clock in tests.
 	Now func() time.Time
+	// AIFactory overrides how the AI radio client is built (tests).
+	AIFactory func(ai.Config) (ai.Recommender, error)
 }
 
 // Server is the MusicNest HTTP API.
@@ -319,6 +322,13 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PATCH /api/admin/settings", s.require(levelAdmin, s.handleSettingsPatch))
 	mux.HandleFunc("GET /api/admin/audit", s.require(levelAdmin, s.handleAudit))
 	mux.HandleFunc("POST /api/admin/password", s.require(levelAdmin, s.handleAdminPassword))
+	mux.HandleFunc("GET /api/admin/ai", s.require(levelAdmin, s.handleAIConfigGet))
+	mux.HandleFunc("PUT /api/admin/ai", s.require(levelAdmin, s.handleAIConfigPut))
+	mux.HandleFunc("POST /api/admin/ai/test", s.require(levelAdmin, s.handleAIConfigTest))
+	mux.HandleFunc("POST /api/history", s.require(levelListener, s.needLibrary(s.handleHistoryAppend)))
+	mux.HandleFunc("GET /api/history", s.require(levelListener, s.needLibrary(s.handleHistoryList)))
+	mux.HandleFunc("GET /api/radio/status", s.require(levelListener, s.needLibrary(s.handleRadioStatus)))
+	mux.HandleFunc("POST /api/radio/next", s.require(levelListener, s.needLibrary(s.handleRadioNext)))
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")
