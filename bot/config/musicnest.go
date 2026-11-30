@@ -29,6 +29,7 @@ var envOverridableKeys = []string{
 	"ListenerPassword",
 	"ListenerAPIKey",
 	"WebAuthMode",
+	"WebTrustedProxies",
 	"OnlinePlayQuality",
 	"WebDefaultQuality",
 	"LibraryDir",

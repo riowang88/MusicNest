@@ -180,9 +180,10 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 - 端到端第 5 项：带 `BOT_TOKEN` 启动，确认 Telegram 不回归。handler 测试全过，但没用真实 token 跑过。
 - 小爱 / xiaomusic / 快捷指令：`/api/quick` 接口已实现并有测试，没有接真实设备（xiaomusic 仓库已于 2026-06 归档）。
 - B站代理播放没有在 NAS 上实测。
-- 局域网 http 下浏览器不开放 Service Worker，要 PWA 安装需配 https 反代。
+- 局域网 http 下浏览器不开放 Service Worker，要 PWA 安装需 https：用户自己配 Cloudflare Tunnel。上线前在 NAS 配 `WebTrustedProxies`（cloudflared 的地址），确认审计日志显示真实 IP；`WebAuthMode` 必须保持 `all`；建议再加 CF Access。CF 条款对大量音频流量的限制是否适用于隧道，未核实。
+- 网页改管理员密码：NAS 的哈希现在在 compose 环境变量里，网页修改会返回 409。要用网页改，先把哈希从 `MUSICBOT_ADMINPASSWORDHASH` 挪进 `/volume1/docker/musicnest` 下的 config.ini，然后重建容器。
 - 可选：把 `/volume1/docker/musicnest/music` 只读挂进 Navidrome。
-- 已知小缺口见上文各阶段的「已知缺口」（多碟命名不一致、补全耗时、settings 热更新竞争、反代后限速按反代 IP 共享等）。
+- 已知小缺口见上文各阶段的「已知缺口」（多碟命名不一致、补全耗时、settings 热更新竞争、反代后限速按反代 IP 共享已可用 `WebTrustedProxies` 解决等）。
 
 ## 发版记录
 

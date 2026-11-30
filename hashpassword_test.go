@@ -21,4 +21,7 @@ func TestRunHashPassword(t *testing.T) {
 	if err := runHashPassword(strings.NewReader("\n"), &out, io.Discard); err == nil {
 		t.Fatal("empty password accepted")
 	}
+	if err := runHashPassword(strings.NewReader("short\n"), &out, io.Discard); err == nil || !strings.Contains(err.Error(), "至少") {
+		t.Fatalf("short password: err = %v, want a Chinese length error", err)
+	}
 }

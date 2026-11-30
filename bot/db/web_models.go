@@ -75,6 +75,13 @@ func (r *Repository) DeleteWebSession(ctx context.Context, id string) error {
 	return r.dataDB.WithContext(ctx).Where("id = ?", id).Delete(&WebSessionModel{}).Error
 }
 
+// DeleteWebSessionsByRole removes every session of role except keepID
+// (used after an admin password change to sign out other devices).
+func (r *Repository) DeleteWebSessionsByRole(ctx context.Context, role, keepID string) (int64, error) {
+	res := r.dataDB.WithContext(ctx).Where("role = ? AND id <> ?", role, keepID).Delete(&WebSessionModel{})
+	return res.RowsAffected, res.Error
+}
+
 // DeleteExpiredWebSessions removes sessions that expired before now.
 func (r *Repository) DeleteExpiredWebSessions(ctx context.Context, now time.Time) (int64, error) {
 	res := r.dataDB.WithContext(ctx).Where("expires_at <= ?", now).Delete(&WebSessionModel{})

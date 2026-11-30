@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/liuran001/MusicBot-Go/bot/db"
 	"golang.org/x/crypto/bcrypt"
@@ -77,10 +79,36 @@ func principalFrom(ctx context.Context) *principal {
 	return p
 }
 
+// Admin password constraints. bcrypt silently ignores bytes past 72, so a
+// longer password is rejected instead of being truncated.
+const (
+	minPasswordRunes = 8
+	maxPasswordBytes = 72
+)
+
+var (
+	ErrPasswordEmpty    = errors.New("密码为空")
+	ErrPasswordTooShort = fmt.Errorf("密码至少 %d 个字符", minPasswordRunes)
+	ErrPasswordTooLong  = fmt.Errorf("密码不能超过 %d 字节（约 %d 个汉字）", maxPasswordBytes, maxPasswordBytes/3)
+)
+
+// ValidateNewPassword checks a new admin password against the constraints above.
+func ValidateNewPassword(password string) error {
+	switch {
+	case password == "":
+		return ErrPasswordEmpty
+	case utf8.RuneCountInString(password) < minPasswordRunes:
+		return ErrPasswordTooShort
+	case len(password) > maxPasswordBytes:
+		return ErrPasswordTooLong
+	}
+	return nil
+}
+
 // HashPassword returns a bcrypt hash suitable for AdminPasswordHash.
 func HashPassword(password string) (string, error) {
-	if password == "" {
-		return "", errors.New("password is empty")
+	if err := ValidateNewPassword(password); err != nil {
+		return "", err
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -114,12 +142,64 @@ func randomToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-func clientIP(r *http.Request) string {
+func remoteHost(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// clientIP returns the address used for login rate limiting and the audit
+// log. Forwarding headers are honoured only when the direct peer is listed in
+// WebTrustedProxies (IPs or CIDRs, comma separated), e.g. a cloudflared
+// container; otherwise any client could spoof its own address.
+func (s *Server) clientIP(r *http.Request) string {
+	peer := remoteHost(r)
+	if !ipInList(peer, s.cfgString("WebTrustedProxies")) {
+		return peer
+	}
+	if v := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); net.ParseIP(v) != nil {
+		return v
+	}
+	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
+		// The right-most entry not added by a trusted proxy is the client.
+		parts := strings.Split(fwd, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			ip := strings.TrimSpace(parts[i])
+			if net.ParseIP(ip) == nil {
+				break
+			}
+			if i == 0 || !ipInList(ip, s.cfgString("WebTrustedProxies")) {
+				return ip
+			}
+		}
+	}
+	if v := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(v) != nil {
+		return v
+	}
+	return peer
+}
+
+// ipInList reports whether ip matches one of the comma/space separated IPs or
+// CIDRs in list.
+func ipInList(ip, list string) bool {
+	addr := net.ParseIP(ip)
+	if addr == nil || strings.TrimSpace(list) == "" {
+		return false
+	}
+	for _, item := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		if strings.Contains(item, "/") {
+			if _, n, err := net.ParseCIDR(item); err == nil && n.Contains(addr) {
+				return true
+			}
+			continue
+		}
+		if p := net.ParseIP(item); p != nil && p.Equal(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // requestAPIKey extracts an API key from headers (or the query when allowed).
@@ -269,7 +349,7 @@ type loginRequest struct {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
+	ip := s.clientIP(r)
 	if wait := s.limiter.blockedFor(ip); wait > 0 {
 		secs := int(wait.Seconds() + 0.999)
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
@@ -415,7 +495,7 @@ func (s *Server) audit(r *http.Request, actor, action, target string, detail any
 		Actor:     actor,
 		Action:    action,
 		Target:    target,
-		IP:        clientIP(r),
+		IP:        s.clientIP(r),
 		Success:   success,
 	}
 	if detail != nil {

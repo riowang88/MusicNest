@@ -166,6 +166,7 @@ Telegram 是可选的：`BOT_TOKEN` 留空（或保留模板占位值 `YOUR_BOT_
 | `AdminPasswordHash` | `MUSICBOT_ADMINPASSWORDHASH` | 空 | 管理员密码的 bcrypt 哈希，不要填明文 |
 | `ListenerPassword` | `MUSICBOT_LISTENERPASSWORD` | 空 | 听众登录密码 |
 | `WebAuthMode` | `MUSICBOT_WEBAUTHMODE` | `all` | `all` 打开页面就要登录；`admin` 搜索、播放、下载免登录，只有管理要密码（只建议局域网） |
+| `WebTrustedProxies` | `MUSICBOT_WEBTRUSTEDPROXIES` | 空 | 可信反向代理 / 隧道地址（IP 或 CIDR，逗号分隔）。只有来自这些地址的请求才读 `CF-Connecting-IP` / `X-Forwarded-For` 作为真实 IP，用于登录限速和审计 |
 | `ListenerAPIKey` | `MUSICBOT_LISTENERAPIKEY` | 空 | 听众 API Key，只能访问听众接口 |
 | `OnlinePlayQuality` | `MUSICBOT_ONLINEPLAYQUALITY` | `high` | 在线播放音质：`standard` / `high` / `lossless` / `hires` |
 | `WebDefaultQuality` | `MUSICBOT_WEBDEFAULTQUALITY` | `lossless` | Web 端下载入库的默认音质，取值同上 |
@@ -198,7 +199,7 @@ Telegram 是可选的：`BOT_TOKEN` 留空（或保留模板占位值 `YOUR_BOT_
    ./MusicNest -hash-password
    ```
 
-   Docker：`docker run --rm -i ghcr.io/riowang88/musicnest -hash-password`（镜像 ENTRYPOINT 就是 `/app/MusicNest`），或对运行中的容器 `docker exec -i musicnest /app/MusicNest -hash-password`。把输出填到 `AdminPasswordHash`（或 `MUSICBOT_ADMINPASSWORDHASH`）。
+   Docker：`docker run --rm -i ghcr.io/riowang88/musicnest -hash-password`（镜像 ENTRYPOINT 就是 `/app/MusicNest`），或对运行中的容器 `docker exec -i musicnest /app/MusicNest -hash-password`。把输出填到 `AdminPasswordHash`（或 `MUSICBOT_ADMINPASSWORDHASH`）。之后可以在「管理 › 设置」里直接改密码；但哈希若写在环境变量里，网页修改会被拒绝（环境变量优先于配置文件），要在网页改就把哈希放进配置文件。
 2. 可选：`ListenerPassword` 给家人用的听众密码；`ListenerAPIKey` 给音箱、快捷指令、脚本用（建议 32 位以上随机串，例如 `openssl rand -hex 24`）。
 3. 浏览器登录：`POST /api/auth/login {"password": "..."}`，得到 HttpOnly 会话 Cookie 和 `csrf_token`；之后改状态的请求带 `X-CSRF-Token`。
 

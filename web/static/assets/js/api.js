@@ -77,6 +77,7 @@ export function errorText(err) {
     network: '无法连接到服务器',
     unauthorized: '请先登录',
     invalid_credentials: '密码错误',
+    weak_password: '新密码不符合要求',
     forbidden: '没有权限（需要管理员）',
     csrf_failed: '会话校验失败，请刷新页面后重试',
     rate_limited: '登录失败次数过多，请稍后再试',
@@ -96,6 +97,7 @@ export function errorText(err) {
     canceled: '已取消',
     not_found: '没有找到',
   };
+  if ((err.code === 'weak_password' || err.code === 'setting_env_locked') && /[\u4e00-\u9fff]/.test(err.message || '')) return err.message;
   const base = map[err.code];
   if (base && (err.code === 'upstream_error' || err.code === 'download_failed')) return `${base}：${err.message}`;
   return base || err.message || `HTTP ${err.status}`;

@@ -4,6 +4,7 @@ import { h, clear, icon, toast, modal, debounce, fmtDate, QUALITY_LABEL } from '
 import { get, post, patch, put, del, errorText, ApiError } from '../api.js';
 import { navigate } from '../router.js';
 import { errorNotice } from './common.js';
+import { platformName, platformInfo } from '../store.js';
 
 const TABS = [
   ['accounts', '平台账号'],
@@ -422,7 +423,7 @@ async function accounts(body) {
 // ---------- settings ----------
 
 const SETTING_LABEL = {
-  WebAuthMode: ['访问密码', 'all：打开页面就要登录；admin：搜索、播放、下载免登录，只有管理需要密码（只建议局域网使用）'],
+  WebAuthMode: ['访问密码', '「所有页面」：打开页面就要登录；「仅管理页面」：搜索、播放、下载免登录，只有管理页面需要密码（只建议在局域网使用）'],
   DefaultPlatform: ['默认平台', '链接和关键词解析时优先使用'],
   SearchFallbackPlatform: ['回退平台', '默认平台搜不到时再试'],
   OnlinePlayQuality: ['在线播放音质', '在线播放未下载的歌曲时请求的音质'],
@@ -433,17 +434,19 @@ const SETTING_LABEL = {
 };
 
 const OPTION_LABEL = {
-  WebAuthMode: { all: '进入页面就要密码（all）', admin: '只有管理需要密码（admin）' },
+  WebAuthMode: { all: '所有页面都要密码', admin: '仅管理页面要密码' },
 };
 
 async function settings(body) {
-  clear(body, head('设置', '只开放一组安全设置。密码、API 密钥、监听地址、库路径在配置文件或环境变量里修改。'), h('div.empty', '加载中…'));
+  clear(body, head('设置', '只开放一组安全设置。管理员密码在页面底部修改；收听密码、API 密钥、监听地址、库路径在配置文件或环境变量里修改。'), h('div.empty', '加载中…'));
   let data = await get('/admin/settings');
   render();
 
   function render() {
     const draft = { ...data.values };
-    const rows = Object.keys(data.values).map((key) => settingRow(key, data.values[key], data.meta?.[key] || {}, (v) => { draft[key] = v; }));
+    const order = Object.keys(SETTING_LABEL);
+    const keys = Object.keys(data.values).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+    const rows = keys.map((key) => settingRow(key, data.values[key], data.meta?.[key] || {}, (v) => { draft[key] = v; }));
     const save = h('button.btn.primary', { type: 'submit' }, '保存');
     const form = h('form.stack', {
       onSubmit: async (e) => {
@@ -465,17 +468,56 @@ async function settings(body) {
     }, rows, h('div.row', { style: { justifyContent: 'flex-end' } }, save));
     const ro = data.readonly || {};
     clear(body,
-      head('设置', '只开放一组安全设置。密码、API 密钥、监听地址、库路径在配置文件或环境变量里修改。'),
+      head('设置', '只开放一组安全设置。管理员密码在页面底部修改；收听密码、API 密钥、监听地址、库路径在配置文件或环境变量里修改。'),
       form,
       h('h2.sub', { style: { marginTop: '24px' } }, '只读信息'),
       h('div.tile.card', h('div.kv',
         kvPair('Web 监听地址', ro.web_listen_addr),
         kvPair('音乐库目录', ro.library_dir),
         kvPair('Telegram', ro.telegram_enabled ? '已启用' : '未启用（纯 Web 模式）'),
-        kvPair('管理员密码', ro.admin_password_set ? '已设置' : '未设置'),
+        h('div.muted', '管理员密码'),
+        h('div.row', { style: { gap: '10px' } }, h('span.mono', ro.admin_password_set ? '已设置' : '未设置'),
+          ro.admin_password_set ? h('button.btn', { type: 'button', style: { minHeight: '32px', padding: '4px 12px', fontSize: '14px' }, onClick: changePassword }, '修改') : null),
         kvPair('收听密码', ro.listener_password_set ? '已设置' : '未设置'),
         kvPair('API 密钥', ro.listener_api_key?.configured ? `${ro.listener_api_key.masked}（${ro.listener_api_key.length} 字符）` : '未设置'))));
   }
+}
+
+async function changePassword() {
+  await modal('修改管理员密码', (close) => {
+    const field = (id, label, auto) => [h('label.label', { for: id }, label),
+      h('input.field', { id, type: 'password', autocomplete: auto, required: true })];
+    const msg = h('div.danger', { role: 'alert', style: { minHeight: '20px', fontSize: '14px' } });
+    const ok = h('button.btn.primary', { type: 'submit' }, '保存');
+    const form = h('form.stack', {
+      onSubmit: async (e) => {
+        e.preventDefault();
+        const cur = form.querySelector('#pw-cur').value;
+        const nw = form.querySelector('#pw-new').value;
+        if (nw !== form.querySelector('#pw-new2').value) { msg.textContent = '两次输入的新密码不一致'; return; }
+        msg.textContent = '';
+        ok.disabled = true;
+        try {
+          const res = await post('/admin/password', { current: cur, new: nw });
+          toast(res.revoked_sessions ? `密码已修改，其他 ${res.revoked_sessions} 个管理员登录已退出` : '密码已修改');
+          close(true);
+        } catch (err) {
+          msg.textContent = errorText(err);
+          ok.disabled = false;
+        }
+      },
+    },
+      field('pw-cur', '当前密码', 'current-password'),
+      field('pw-new', '新密码', 'new-password'),
+      field('pw-new2', '再输入一次新密码', 'new-password'),
+      h('div.muted', { style: { fontSize: '13px', lineHeight: 1.5 } }, '至少 8 个字符，最多 72 字节（约 24 个汉字）。修改后其他设备上的管理员登录会退出，收听密码不受影响。'),
+      msg,
+      h('div.foot',
+        h('button.btn', { type: 'button', onClick: () => close(null) }, '取消'),
+        ok));
+    form.querySelector('#pw-cur').setAttribute('autofocus', '');
+    return form;
+  });
 }
 
 function settingRow(key, value, meta, onChange) {
@@ -490,7 +532,7 @@ function settingRow(key, value, meta, onChange) {
     control = btn;
   } else if (type === 'enum' && Array.isArray(meta.options)) {
     control = h('select.field', { id, disabled: locked, onChange: (e) => onChange(e.target.value) },
-      meta.options.map((o) => h('option', { value: o, selected: o === value }, OPTION_LABEL[key]?.[o] || (QUALITY_LABEL[o] ? `${QUALITY_LABEL[o]}（${o}）` : o))));
+      meta.options.map((o) => h('option', { value: o, selected: o === value }, optionLabel(key, o))));
   } else if (type === 'int') {
     control = h('input.field', { id, type: 'number', value: String(value ?? ''), min: meta.min, max: meta.max, step: 1, disabled: locked, style: { width: '120px' }, onInput: (e) => onChange(Number(e.target.value)) });
   } else {
@@ -498,7 +540,14 @@ function settingRow(key, value, meta, onChange) {
   }
   return h('div.setting.tile',
     h('div', h('label.label', { for: id }, label), h('div.hint', [hint, meta.restart_required ? '需重启生效' : '', locked ? '被环境变量锁定' : ''].filter(Boolean).join(' · '))),
-    h('div.control', locked ? h('span.tag', icon('lock', 12), 'MUSICBOT_' + key.toUpperCase()) : null, control));
+    h('div.control', locked ? h('span.tag', { title: '环境变量 MUSICBOT_' + key.toUpperCase() }, icon('lock', 12), '由环境变量设置') : null, control));
+}
+
+function optionLabel(key, o) {
+  if (OPTION_LABEL[key]?.[o]) return OPTION_LABEL[key][o];
+  if (QUALITY_LABEL[o]) return QUALITY_LABEL[o];
+  if (platformInfo(o)) return platformName(o);
+  return o;
 }
 
 // ---------- API key ----------
@@ -534,6 +583,7 @@ const ACTION_LABEL = {
   'auth.login': '管理员登录',
   'auth.login_failed': '登录失败',
   'auth.logout': '退出登录',
+  'auth.password_change': '修改管理员密码',
   'account.cookie_import': '导入 Cookie',
   'account.cookie_check': '检查 Cookie',
   'account.qr_start': '生成登录二维码',
