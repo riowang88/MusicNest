@@ -175,6 +175,12 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - **已解决（同日）**：用户在 NAS 的 flclash 里改了咪咕的分流规则。之后宿主机走 flclash 访问咪咕 200 / 0.9s，宿主机直连也变成 200（说明宿主机流量本来就经过 flclash，之前拦截咪咕的就是它的规则）。容器内实测：咪咕搜索 1s 返回，「测试连接」API / 下载两条路由都是 200；下载到本地（不入库）的任务完成，拿到 8,230,558 字节、带 ID3 标签的「陈奕迅 - 十年.mp3」。咪咕的 API 和下载路由保持 `http://172.17.0.1:7777`。
 - 本地顺带发现：Service Worker 在 localhost 上会继续提供旧的页面外壳，重新构建后要注销 SW 才能看到新前端（局域网 http 不注册 SW，NAS 不受影响）。
 
+### PR #8 + #9 上线 NAS（2026-11-30）
+- 合并：riowang88/MusicNest#8（`8f695e1`）、riowang88/MusicNest#9（合并提交 `39a21f9`），两次 main CI 全绿。GHCR `latest` 与 `sha-39a21f9` 同一 digest `sha256:49274c10…`（amd64 + arm64）。
+- NAS（这次 LAN SSH 超时，走 WAN）：`compose pull musicnest` + `up -d --no-deps musicnest`；容器 running，重启策略仍是 unless-stopped，镜像 RepoDigest 与发布一致，`/api/health` 版本 `39a21f9`；compose 没配 healthcheck。新路由在位（`/api/radio/status` 200、`/api/admin/ai` 与 `/api/admin/password` 未登录 401），首页带 iOS 主屏幕 meta。
+- NAS 当前 `WebAuthMode = admin`（data/config.ini），匿名可用电台、搜索和下载。**上 Cloudflare Tunnel 前必须改回 `all`**，否则公网任何人都能用你的 AI Key 开电台、往 NAS 下载。
+- AI 电台在 NAS 上默认关闭；开启时代理填 `http://172.17.0.1:7777`。管理员密码哈希仍在 compose 环境变量里，网页改密码会返回 409，需要先迁移到 config.ini。
+
 ### 仍未验证 / 待办
 - 网易：NAS 出口被风控时，用智能粘贴导入 MUSIC_U，然后验证搜索、302 直链和下载。
 - 端到端第 5 项：带 `BOT_TOKEN` 启动，确认 Telegram 不回归。handler 测试全过，但没用真实 token 跑过。
