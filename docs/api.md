@@ -47,12 +47,12 @@
 
 ### 1.4 登录限速
 
-- 按客户端 IP（`RemoteAddr`，不信任 `X-Forwarded-For`）计数：15 分钟内失败 5 次后，该 IP 的登录请求在窗口结束前一律返回 `429 rate_limited`，带 `Retry-After`（秒）；响应体顶层同时带 `retry_after_seconds`（整数秒，与头一致）。成功登录清零该 IP 的计数。
-- 放在反向代理后时所有客户端共用代理 IP 的计数，限速会更严，这是有意的保守行为。
+- 按客户端 IP 计数。默认取 `RemoteAddr`，不信任转发头；只有直连地址在 `WebTrustedProxies`（IP 或 CIDR，逗号分隔）里时，才依次读 `CF-Connecting-IP`、`X-Forwarded-For`（从右往左第一个不可信的地址）、`X-Real-IP`。15 分钟内失败 5 次后，该 IP 的登录请求在窗口结束前一律返回 `429 rate_limited`，带 `Retry-After`（秒）；响应体顶层同时带 `retry_after_seconds`（整数秒，与头一致）。成功登录清零该 IP 的计数。
+- 放在反向代理或 Cloudflare Tunnel 后面却没配 `WebTrustedProxies` 时，所有客户端共用代理 IP 的计数，一人输错 5 次全家都被锁 15 分钟。审计日志里的 IP 用同一套规则。
 
 ### 1.5 审计
 
-以下 admin 动作写入审计表 `web_audit_logs`，可用 `GET /api/admin/audit` 查看：admin 登录成功/失败、登出、导入平台 cookie、检查 cookie、扫码登录（生成 / 结果 / 取消）、修改设置、删除音乐库曲目。审计详情不含 cookie、密码等明文。
+以下 admin 动作写入审计表 `web_audit_logs`，可用 `GET /api/admin/audit` 查看：admin 登录成功/失败、登出、导入平台 cookie、检查 cookie、扫码登录（生成 / 结果 / 取消）、修改设置、修改管理员密码、删除音乐库曲目。审计详情不含 cookie、密码等明文。
 
 ## 2. 错误格式
 
@@ -170,6 +170,7 @@
 | 3a | GET | `/api/admin/settings` | admin |
 | 3a | PATCH | `/api/admin/settings` | admin |
 | 3a | GET | `/api/admin/audit` | admin |
+| pw | POST | `/api/admin/password` | admin |
 
 ---
 
@@ -206,6 +207,17 @@
 ### `POST /api/auth/logout` — 会话 + CSRF
 
 删除服务端会话并清除 Cookie。响应 `204`。匿名访问者调用时什么也不做，同样返回 `204`。
+
+### `POST /api/admin/password` — admin + CSRF
+
+请求 `{"current": "当前密码", "new": "新密码"}`。新密码至少 8 个字符、不超过 72 字节（bcrypt 只看前 72 字节，超出直接拒绝，不截断）。成功后把新的 bcrypt 哈希写进配置文件的 `AdminPasswordHash`，删除除当前会话外的所有 admin 会话（listener 会话不动），返回 `{"ok": true, "revoked_sessions": 1}`。
+
+| 情况 | 返回 |
+|---|---|
+| 当前密码错误 | `401 invalid_credentials`，计入登录限速 |
+| 新密码太短 / 太长 / 与当前相同 | `400 weak_password`，`message` 为中文原因 |
+| `AdminPasswordHash` 来自环境变量 `MUSICBOT_ADMINPASSWORDHASH` | `409 setting_env_locked`：环境变量优先，写配置文件不会生效，所以拒绝 |
+| 限速中 | `429 rate_limited` |
 
 ### `GET /api/auth/me` — listener
 

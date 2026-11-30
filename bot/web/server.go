@@ -38,6 +38,7 @@ type Store interface {
 	TouchWebSession(ctx context.Context, id string, now time.Time) error
 	DeleteWebSession(ctx context.Context, id string) error
 	DeleteExpiredWebSessions(ctx context.Context, now time.Time) (int64, error)
+	DeleteWebSessionsByRole(ctx context.Context, role, keepID string) (int64, error)
 	AppendWebAudit(ctx context.Context, entry *db.WebAuditLogModel) error
 	ListWebAudit(ctx context.Context, limit int, beforeID uint) ([]db.WebAuditLogModel, error)
 }
@@ -317,6 +318,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/admin/settings", s.require(levelAdmin, s.handleSettingsGet))
 	mux.HandleFunc("PATCH /api/admin/settings", s.require(levelAdmin, s.handleSettingsPatch))
 	mux.HandleFunc("GET /api/admin/audit", s.require(levelAdmin, s.handleAudit))
+	mux.HandleFunc("POST /api/admin/password", s.require(levelAdmin, s.handleAdminPassword))
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint")

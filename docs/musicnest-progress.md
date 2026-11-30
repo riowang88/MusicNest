@@ -158,7 +158,7 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - 已把 youtubemusic、spotify 的 API 和下载路由都设为 `http://172.17.0.1:7777`（容器访问 NAS 上的 flclash），即时生效。测试结果：youtubemusic 200 / 476ms、spotify 200 / 534ms，出口都是 SG。youtubemusic 状态检查从 6000ms 超时降到 917ms，显示「InnerTube 搜索可访问（访客模式）」；spotify 能连通，但还没导入 `sp_dc`。
 - 验证：全量测试通过，config / web / download 跑了 `-race`；会话从同一局域网的 Mac 复现了 DNS 污染，并验证走 flclash 后检查从超时（5000ms）降到 684ms。
 
-### 搜索页改版 + 访问密码范围 + 咪咕超时（2026-11-29，未部署）
+### 搜索页改版 + 访问密码范围 + 咪咕超时（2026-11-29）
 - **搜索按平台分页签**：每个平台单独请求 `/api/search?platform=x`，先返回的先显示，慢平台（最多 8s 预算）不再拖住整页。页签上标条数，出错的标「超时 / 未登录 / 限流 / 出错」，0 条的变淡。用户没点过页签时，如果第一个页签没结果，会自动切到第一个有结果的平台。
 - **结果缓存**：上一次搜索（含勾选和滚动位置）存在内存里，切到别的页面再回来不重新搜；刷新页面后失效。离开时还没返回的平台，回来后会补搜。
 - **搜索历史**：localStorage 存最近 20 条（显示 10 条），可清除，只在本浏览器。
@@ -168,6 +168,11 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 - **咪咕超时根因**：家里网络直连咪咕服务器（218.205.x）的 TCP 不通（80 / 443 都超时，网易正常），所以容器直连时搜索报 `migu: search: context deadline exceeded`。本机复现：直连 20s 超时，走代理 0.8s 返回 5 条。music-lib 用的是同一个接口，换实现没用。代码里把咪咕的 http 接口改成 https（curl 走代理时 http 不稳定，https 在所有测过的路径上都通），**真正的修复是在 NAS 上给咪咕设 API 代理**（平台账号 › 咪咕 › 网络 → `http://172.17.0.1:7777`；咪咕不在热更新名单里，改完要重启容器）。NAS 上还没做、没验证。
 - **Spotify「需要登录」**是没导入 `sp_dc` 时的正常结果，现在显示在自己的页签里，不再混在结果中。
 - 验证：全量 `go test ./...` 通过，web / config 跑了 `-race`；新增 `bot/web/authmode_test.go`（5 个用例）和配置校验用例。本机实跑（WebAuthMode=admin，直连）：免登录搜索，14 个平台页签逐个返回，咪咕显示超时面板；勾选「十年」批量下载到音乐库，落到 `陈奕迅/黑白灰/04 十年.flac` + `.lrc` + `cover.jpg`；切到音乐库再回来，`/api/search` 请求数 0、30 行、勾选和滚动位置都在；匿名访问 /admin 跳登录页，登录后进管理，退出后回到搜索页；375px 宽度黑肤无横向溢出。
+- **已上线 NAS**（PR [riowang88/MusicNest#7](https://github.com/riowang88/MusicNest/pull/7)，合并提交 `762cc3d`）：main CI 全绿；GHCR `latest` 与 `sha-762cc3d` 是同一 digest（`sha256:dc5c2591…`，amd64 + arm64）；`compose pull` + `up -d --no-deps` 后容器镜像 digest 一致，`/api/health` 版本 `762cc3d`；compose 没配 healthcheck。NAS 上验收：酷我搜索正常，页面加载的是新前端，`WebAuthMode` 保持 `all`（匿名 `/api/auth/me` 返回 401）。
+- **咪咕在 NAS 上仍不可用**：
+  - 直连：容器内「测试连接」卡在 TCP（目标是 IPv6 `[2409:8c62:…]`，8s 超时）。NAS 宿主机 IPv4 的 TCP 7ms 就「连上」，然后 TLS 被立即关闭（curl 35），http 80 返回 502。7ms 不像真实远端，推测 NAS 或路由器上有透明代理在拦截咪咕的流量。
+  - 已把咪咕的 API 和下载路由都设为 `http://172.17.0.1:7777`（flclash）并重启容器，结果 5s 后 `EOF`。宿主机直接 `curl -x 127.0.0.1:7777` 咪咕也失败，同一代理访问 YouTube Music 是 200。推测 flclash 的规则把 `migu.cn` 分到了直连，又落回不通的那条路。Mac 上走另一个代理（出口 SG）时咪咕正常，说明换个出口能通。
+  - **已解决（同日）**：用户在 NAS 的 flclash 里改了咪咕的分流规则。之后宿主机走 flclash 访问咪咕 200 / 0.9s，宿主机直连也变成 200（说明宿主机流量本来就经过 flclash，之前拦截咪咕的就是它的规则）。容器内实测：咪咕搜索 1s 返回，「测试连接」API / 下载两条路由都是 200；下载到本地（不入库）的任务完成，拿到 8,230,558 字节、带 ID3 标签的「陈奕迅 - 十年.mp3」。咪咕的 API 和下载路由保持 `http://172.17.0.1:7777`。
 - 本地顺带发现：Service Worker 在 localhost 上会继续提供旧的页面外壳，重新构建后要注销 SW 才能看到新前端（局域网 http 不注册 SW，NAS 不受影响）。
 
 ### 仍未验证 / 待办
@@ -175,9 +180,10 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 - 端到端第 5 项：带 `BOT_TOKEN` 启动，确认 Telegram 不回归。handler 测试全过，但没用真实 token 跑过。
 - 小爱 / xiaomusic / 快捷指令：`/api/quick` 接口已实现并有测试，没有接真实设备（xiaomusic 仓库已于 2026-06 归档）。
 - B站代理播放没有在 NAS 上实测。
-- 局域网 http 下浏览器不开放 Service Worker，要 PWA 安装需配 https 反代。
+- 局域网 http 下浏览器不开放 Service Worker，要 PWA 安装需 https：用户自己配 Cloudflare Tunnel。上线前在 NAS 配 `WebTrustedProxies`（cloudflared 的地址），确认审计日志显示真实 IP；`WebAuthMode` 必须保持 `all`；建议再加 CF Access。CF 条款对大量音频流量的限制是否适用于隧道，未核实。
+- 网页改管理员密码：NAS 的哈希现在在 compose 环境变量里，网页修改会返回 409。要用网页改，先把哈希从 `MUSICBOT_ADMINPASSWORDHASH` 挪进 `/volume1/docker/musicnest` 下的 config.ini，然后重建容器。
 - 可选：把 `/volume1/docker/musicnest/music` 只读挂进 Navidrome。
-- 已知小缺口见上文各阶段的「已知缺口」（多碟命名不一致、补全耗时、settings 热更新竞争、反代后限速按反代 IP 共享等）。
+- 已知小缺口见上文各阶段的「已知缺口」（多碟命名不一致、补全耗时、settings 热更新竞争、反代后限速按反代 IP 共享已可用 `WebTrustedProxies` 解决等）。
 
 ## 发版记录
 

@@ -326,7 +326,7 @@ func (s *Server) handleQRStart(w http.ResponseWriter, r *http.Request) {
 		provider:  provider,
 		plugin:    plugin,
 		expiresAt: s.opts.Now().Add(lifetime).UTC(),
-		ip:        clientIP(r),
+		ip:        s.clientIP(r),
 		cancel:    cancel,
 		done:      make(chan struct{}),
 		state:     qrStateWaiting,

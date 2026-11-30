@@ -650,6 +650,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("ListenerPassword", "")
 	v.SetDefault("ListenerAPIKey", "")
 	v.SetDefault("WebAuthMode", WebAuthAll)
+	v.SetDefault("WebTrustedProxies", "")
 	v.SetDefault("OnlinePlayQuality", "high")
 	v.SetDefault("WebDefaultQuality", "lossless")
 	v.SetDefault("LibraryDir", "./music")
