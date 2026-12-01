@@ -6,8 +6,21 @@ import { emit, prefs } from './store.js';
 import { normalizeLyrics, lineIndexAt } from './lrc.js';
 import { toast } from './ui.js';
 
-const audio = new Audio();
-audio.preload = 'auto';
+// Two elements: `audio` plays, `spare` buffers the next track ahead of time
+// (see prefetch below) and the two swap roles when that track starts.
+function makeAudio() {
+  const el = new Audio();
+  el.preload = 'auto';
+  return el;
+}
+let audio = makeAudio();
+let spare = makeAudio();
+
+// iOS only lets an element that is already playing start the next track from
+// an 'ended' handler (no user gesture); switching to another element there
+// breaks background playback, so iOS keeps one element and only warms the
+// server side of the next track.
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 const s = {
   queue: [],
@@ -20,10 +33,27 @@ const s = {
   lyricIndex: -1,
   shuffle: false,
   repeat: 'off',     // off | all | one
+  awaitingMore: false, // at the end of the queue, waiting for enqueue() (AI radio refill)
 };
 let loadToken = 0;
 let triedProxy = false;
 let probeAbort = null;
+let queueEndHandler = null;
+
+/**
+ * fn(auto) is asked when next() runs past the last item. Returning true means
+ * more items are coming: the player waits (awaitingMore) instead of wrapping
+ * or stopping, and the next enqueue() starts playing the first new item.
+ */
+export function setQueueEndHandler(fn) { queueEndHandler = fn; }
+
+/** Leave the waiting state set by the queue-end handler (radio stopped). */
+export function cancelAwaitingMore() {
+  if (!s.awaitingMore) return;
+  s.awaitingMore = false;
+  s.loading = false;
+  changed();
+}
 
 /** Queue item from an API Track (online). */
 export function fromTrack(t) {
@@ -123,10 +153,17 @@ export function playNow(item) {
 export function enqueue(items) {
   const keys = new Set(s.queue.map((x) => x.key));
   const fresh = items.filter((x) => !keys.has(x.key));
+  const firstNew = s.queue.length;
   s.queue.push(...fresh);
   if (s.index < 0 && s.queue.length) s.index = 0;
   persist();
-  changed();
+  if (s.awaitingMore && fresh.length) {
+    s.index = firstNew;
+    persist();
+    load(true);
+  } else {
+    changed();
+  }
   return fresh.length;
 }
 
@@ -196,6 +233,13 @@ export function next(auto = false) {
   } else {
     i = s.index + 1;
     if (i >= s.queue.length) {
+      if (s.repeat !== 'all' && queueEndHandler?.(auto)) {
+        audio.pause();
+        s.awaitingMore = true;
+        s.loading = true;
+        changed();
+        return;
+      }
       if (auto && s.repeat === 'off') { audio.pause(); changed(); return; }
       i = 0;
     }
@@ -221,6 +265,8 @@ export function seek(sec) {
 function stop() {
   loadToken++;
   probeAbort?.abort();
+  dropPrefetch();
+  s.awaitingMore = false;
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
@@ -238,6 +284,10 @@ function onPlayRejected(err) {
 
 // ---------- loading ----------
 
+function libraryURL(item) {
+  return `/api/library/tracks/${encodeURIComponent(item.libraryId)}/stream`;
+}
+
 function onlineURL(item, proxy) {
   return `/api/play/${trackPath(item.platform, item.trackId)}${proxy ? '?proxy=1' : ''}`;
 }
@@ -250,10 +300,12 @@ function onlineURL(item, proxy) {
  * link); a 200/206 carries X-MusicNest-Play-Mode (library | proxy). Error
  * responses carry the JSON reason that <audio> alone could not tell us.
  */
-async function probe(url) {
-  probeAbort?.abort();
-  const ctl = new AbortController();
-  probeAbort = ctl;
+async function probe(url, ctl = null) {
+  if (!ctl) {
+    probeAbort?.abort();
+    ctl = new AbortController();
+    probeAbort = ctl;
+  }
   const probeURL = url + (url.includes('?') ? '&' : '?') + 'resolve=1';
   const res = await fetch(probeURL, { redirect: 'manual', headers: { Range: 'bytes=0-1' }, signal: ctl.signal, credentials: 'same-origin' });
   if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
@@ -280,6 +332,7 @@ async function load(autoplay, { forceProxy = false } = {}) {
   const token = ++loadToken;
   probeAbort?.abort();
   audio.pause();
+  s.awaitingMore = false;
   s.error = '';
   s.mode = '';
   s.loading = true;
@@ -293,8 +346,22 @@ async function load(autoplay, { forceProxy = false } = {}) {
   loadLyrics(item, token);
 
   let url;
+  const pre = takePrefetch(item, forceProxy);
+  if (pre) {
+    // The spare element already buffered this track: swap roles.
+    const old = audio;
+    audio = pre.el;
+    spare = old;
+    old.removeAttribute('src');
+    old.load();
+    s.mode = pre.mode;
+    s.loading = audio.readyState < 3; // its canplay fired while it was the spare
+    if (autoplay) audio.play().catch(onPlayRejected);
+    changed();
+    return;
+  }
   if (item.kind === 'library') {
-    url = `/api/library/tracks/${encodeURIComponent(item.libraryId)}/stream`;
+    url = libraryURL(item);
     s.mode = 'local';
   } else {
     url = onlineURL(item, forceProxy);
@@ -344,13 +411,25 @@ async function loadLyrics(item, token) {
 
 // ---------- audio events ----------
 
-audio.addEventListener('playing', () => { s.loading = false; changed(); });
-audio.addEventListener('pause', () => changed());
-audio.addEventListener('waiting', () => { s.loading = true; changed(); });
-audio.addEventListener('canplay', () => { s.loading = false; changed(); });
-audio.addEventListener('durationchange', () => changed('time'));
-audio.addEventListener('ended', () => next(true));
-audio.addEventListener('error', () => {
+// Listeners go on both elements; only the one currently playing (`audio`)
+// may touch player state, the spare is silent while it buffers.
+function bind(el) {
+  const on = (type, fn) => el.addEventListener(type, (ev) => { if (el === audio) fn(ev); });
+  on('playing', () => { s.loading = false; changed(); });
+  on('pause', () => changed());
+  on('waiting', () => { s.loading = true; changed(); });
+  on('canplay', () => { s.loading = false; changed(); });
+  on('durationchange', () => changed('time'));
+  on('ended', () => next(true));
+  on('error', onAudioError);
+  on('timeupdate', onTimeUpdate);
+  if ('mediaSession' in navigator) {
+    on('play', () => { navigator.mediaSession.playbackState = 'playing'; });
+    on('pause', () => { navigator.mediaSession.playbackState = 'paused'; });
+  }
+}
+
+function onAudioError() {
   if (!audio.src || !audio.error || s.error) return;
   const item = s.queue[s.index];
   // Direct CDN links can fail (expired, hotlink protection): retry once via
@@ -371,15 +450,16 @@ audio.addEventListener('error', () => {
     toast(`播放失败：${item?.title || ''}`, 'err');
     changed();
   }, 2500);
-});
+}
 
 let lastPos = 0;
-audio.addEventListener('timeupdate', () => {
+function onTimeUpdate() {
   if (s.lyrics.length) {
     const i = lineIndexAt(s.lyrics, audio.currentTime * 1000 + 150);
     if (i !== s.lyricIndex) { s.lyricIndex = i; changed('lyric'); }
   }
   emit('player:time', { time: audio.currentTime, duration: snapshot().duration, buffered: bufferedEnd() });
+  if (audio.currentTime >= PREFETCH_AFTER_SEC) maybePrefetch();
   const now = Date.now();
   if (now - lastPos > 5000 && 'mediaSession' in navigator && navigator.mediaSession.setPositionState && isFinite(audio.duration)) {
     lastPos = now;
@@ -387,10 +467,87 @@ audio.addEventListener('timeupdate', () => {
       navigator.mediaSession.setPositionState({ duration: audio.duration, position: Math.min(audio.currentTime, audio.duration), playbackRate: audio.playbackRate });
     } catch { /* ignore */ }
   }
-});
+}
+
+bind(audio);
+bind(spare);
 
 function bufferedEnd() {
   try { return audio.buffered.length ? audio.buffered.end(audio.buffered.length - 1) : 0; } catch { return 0; }
+}
+
+// ---------- prefetch ----------
+
+// Seconds into the current track before the next one is fetched: skipping
+// through a queue should not download every track it passes.
+const PREFETCH_AFTER_SEC = 10;
+let prefetched = null; // { key, url, mode, el (null on iOS), ready: Promise }
+let prefetchAbort = null;
+
+/** The item next() would play, or null when it cannot be known (shuffle, repeat one, end of queue). */
+function upcoming() {
+  if (s.shuffle || s.repeat === 'one' || s.index < 0) return null;
+  let i = s.index + 1;
+  if (i >= s.queue.length) {
+    if (s.repeat !== 'all') return null;
+    i = 0;
+  }
+  return i === s.index ? null : s.queue[i];
+}
+
+function dropPrefetch() {
+  prefetchAbort?.abort();
+  prefetchAbort = null;
+  if (prefetched?.el) {
+    prefetched.el.removeAttribute('src');
+    prefetched.el.load();
+  }
+  prefetched = null;
+}
+
+function maybePrefetch() {
+  const item = upcoming();
+  if (!item || s.error || prefetched?.key === item.key) return;
+  dropPrefetch();
+  const entry = { key: item.key, url: '', mode: '', el: null };
+  prefetched = entry;
+  if (item.kind === 'library') {
+    entry.url = libraryURL(item);
+    entry.mode = 'local';
+    if (!IOS) startBuffering(entry);
+    return;
+  }
+  entry.url = onlineURL(item, false);
+  // Resolve first: it warms the server's download-info cache (the slow
+  // platform API call) and tells us whether the track is playable at all.
+  const ctl = new AbortController();
+  prefetchAbort = ctl;
+  probe(entry.url, ctl).then((mode) => {
+    if (prefetched !== entry) return;
+    entry.mode = mode;
+    if (!IOS) startBuffering(entry);
+  }, () => {
+    if (prefetched === entry) prefetched = { key: item.key, failed: true };
+  });
+}
+
+function startBuffering(entry) {
+  entry.el = spare;
+  spare.src = entry.url;
+  spare.load();
+}
+
+/** Returns the prefetched entry for item when its element can take over playback. */
+function takePrefetch(item, forceProxy) {
+  const entry = prefetched;
+  prefetched = null;
+  prefetchAbort = null;
+  if (entry && entry.key === item.key && entry.el && !forceProxy && !entry.el.error && entry.mode) return entry;
+  if (entry?.el) {
+    entry.el.removeAttribute('src');
+    entry.el.load();
+  }
+  return null;
 }
 
 // ---------- Media Session ----------
@@ -413,12 +570,10 @@ if ('mediaSession' in navigator) {
   set('seekto', (d) => { if (d.seekTime != null) seek(d.seekTime); });
   set('seekbackward', (d) => seek(audio.currentTime - (d.seekOffset || 10)));
   set('seekforward', (d) => seek(audio.currentTime + (d.seekOffset || 10)));
-  audio.addEventListener('play', () => { ms.playbackState = 'playing'; });
-  audio.addEventListener('pause', () => { ms.playbackState = 'paused'; });
 }
 
 /** For debugging / verification only. */
-export const _audio = audio;
+export const _audio = () => ({ audio, spare, prefetched });
 
 /** Source badge text for the current item. */
 export function sourceLabel(snap = snapshot()) {

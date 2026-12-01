@@ -4,7 +4,7 @@ import { h, clear, icon, iconButton, fmtTime, cover, toast } from './ui.js';
 import { on } from './store.js';
 import * as P from './player.js';
 import { state } from './store.js';
-import { startRadio, rate, radioState } from './radio.js';
+import { startRadio, stopRadio, rate, radioState } from './radio.js';
 import { downloadOnline, saveLibraryTrack } from './download.js';
 
 let bar, refs, sheet = null, np = null, npRefs = null, seeking = false;
@@ -34,6 +34,7 @@ export function mountPlayerBar(root) {
 
   on('player', (snap) => render(snap));
   on('player:time', ({ time, duration }) => renderTime(time, duration));
+  on('radio', () => { if (np) renderNowPlaying({ kind: 'state', ...P.snapshot() }); });
   render(P.snapshot());
 
   document.addEventListener('keydown', (e) => {
@@ -167,8 +168,11 @@ function openNowPlaying() {
   npRefs.dl = iconButton('download', '下载', downloadCurrent);
   npRefs.from = h('span.muted', { style: { fontSize: '13px' } });
   npRefs.reason = h('div.muted', { style: { fontSize: '13px', marginTop: '4px' } });
+  npRefs.radioStart = h('button.chip', { type: 'button', onClick: () => { const c = P.snapshot().current; if (c) startRadio({ type: 'track', platform: c.platform, id: c.trackId, title: c.title, artist: c.artist }, c.title); } }, icon('wave', 14), '以此开 AI 电台');
+  npRefs.radioStop = h('button.chip', { type: 'button', onClick: () => { stopRadio(); toast('已退出 AI 电台，当前队列保留'); } }, icon('close', 14), '退出电台');
+  npRefs.radioStatus = h('div.muted', { style: { fontSize: '13px', marginTop: '6px' }, 'aria-live': 'polite' });
   npRefs.radio = state.radioEnabled ? h('div.row.np-radio', { style: { gap: '8px', marginTop: '10px' } },
-    h('button.chip', { type: 'button', onClick: () => { const c = P.snapshot().current; if (c) startRadio({ type: 'track', platform: c.platform, id: c.trackId, title: c.title, artist: c.artist }, c.title); } }, icon('wave', 14), '以此开 AI 电台'),
+    npRefs.radioStart, npRefs.radioStop,
     iconButton('heart', '喜欢（AI 电台会多推荐类似的）', () => rate('like'), 'ghost'),
     iconButton('thumbdown', '不喜欢并跳过', () => rate('dislike'), 'ghost')) : null;
 
@@ -178,7 +182,7 @@ function openNowPlaying() {
       npRefs.from,
       iconButton('queue', '播放队列', toggleQueue)),
     h('div.np-left',
-      h('div.np-art-wrap.tile-mobile', npRefs.art, h('div.np-info', npRefs.title, npRefs.artist, npRefs.src, npRefs.reason, npRefs.radio)),
+      h('div.np-art-wrap.tile-mobile', npRefs.art, h('div.np-info', npRefs.title, npRefs.artist, npRefs.src, npRefs.reason, npRefs.radio, state.radioEnabled ? npRefs.radioStatus : null)),
       h('div.np-bottom',
         h('div.np-seek', npRefs.range, h('div.np-times', npRefs.cur, npRefs.left)),
         h('div.np-ctrls',
@@ -225,7 +229,13 @@ function renderNowPlaying(snap) {
     npRefs.artist.textContent = [cur.artist, cur.album].filter(Boolean).join(' · ');
   }
   clear(npRefs.src, icon(cur.kind === 'library' || snap.mode === 'local' || snap.mode === 'library' ? 'folder' : 'wave', 13), P.sourceLabel(snap) || '');
-  npRefs.from.textContent = `${radioState().active ? 'AI 电台 · ' : ''}队列 ${snap.index + 1} / ${snap.queue.length}`;
+  const rs = radioState();
+  npRefs.from.textContent = `${rs.active ? 'AI 电台 · ' : ''}队列 ${snap.index + 1} / ${snap.queue.length}`;
+  if (state.radioEnabled) {
+    npRefs.radioStart.hidden = rs.active;
+    npRefs.radioStop.hidden = !rs.active;
+    npRefs.radioStatus.textContent = radioStatusText(rs, snap);
+  }
   npRefs.reason.textContent = cur.reason ? `AI：${cur.reason}` : '';
   clear(npRefs.play, icon(snap.playing ? 'pause' : 'play', 30));
   npRefs.play.setAttribute('aria-label', snap.playing ? '暂停' : '播放');
@@ -234,6 +244,14 @@ function renderNowPlaying(snap) {
   if (snap.kind === 'track' || snap.kind === 'lyrics' || snap.kind === 'state' && !npRefs.lyricsBuilt) buildLyrics(snap);
   highlightLyric(snap.lyricIndex);
   renderTime(snap.time, snap.duration);
+}
+
+function radioStatusText(rs, snap) {
+  if (!rs.active) return '';
+  if (snap.awaitingMore) return rs.retryAt ? '已到队尾，暂时补不到新歌，稍后自动重试' : '已到队尾，正在补歌…';
+  if (rs.loading) return '正在补歌…';
+  if (rs.retryAt) return '暂时补不到新歌，稍后自动重试';
+  return '';
 }
 
 function buildLyrics(snap) {

@@ -10,8 +10,17 @@ const r = {
   seed: null,      // { type, platform?, id?, title?, artist? } of the running radio
   label: '',
   loading: false,
-  exhausted: 0,    // consecutive batches that came back empty
+  failures: 0,     // consecutive refills that failed or came back empty
+  retryAt: 0,      // ms timestamp of the next automatic retry, 0 when none
 };
+
+// Refill when this many tracks or fewer are left after the current one. A
+// refill takes 10–30 s (AI call plus per-song search checks), so keep a few
+// songs of slack even for a listener who skips.
+const REFILL_WHEN_LEFT = 4;
+// Wait before retrying after consecutive failures (ms); the last value repeats.
+const RETRY_DELAYS = [15000, 30000, 60000];
+let retryTimer = null;
 
 export const radioState = () => ({ ...r, active: isActive() });
 
@@ -57,7 +66,7 @@ export async function startRadio(seed, label = '') {
   r.seed = seed;
   r.label = label;
   r.loading = true;
-  r.exhausted = 0;
+  resetRetry();
   emit('radio', radioState());
   toast(`正在为你准备电台${label ? '：' + label : ''}…（AI 推荐后会逐首搜索校验，约需 10–30 秒）`, '', 8000);
   try {
@@ -74,7 +83,8 @@ export async function startRadio(seed, label = '') {
       P.playList(items, 0);
     }
     prefs.set('radio', { seed, label });
-    toast(`AI 电台已开始，${items.length} 首`);
+    toast(`AI 电台已开始，${items.length} 首，后台继续补歌`);
+    queueMicrotask(() => refill()); // top up right away instead of waiting for the queue to run low
   } catch (err) {
     r.seed = null;
     toast(`电台启动失败：${errorText(err)}`, 'err');
@@ -86,24 +96,61 @@ export async function startRadio(seed, label = '') {
 
 export function stopRadio() {
   r.seed = null;
+  resetRetry();
   prefs.set('radio', null);
+  P.cancelAwaitingMore();
   emit('radio', radioState());
 }
 
-async function refill() {
-  if (r.loading || !isActive() || r.exhausted >= 2) return;
+function resetRetry() {
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  r.failures = 0;
+  r.retryAt = 0;
+}
+
+/**
+ * Fetches the next batch. Failures and empty batches never stop the radio:
+ * they back off (15 s, 30 s, then every 60 s) and try again. `now` skips a
+ * pending backoff, for a listener who is waiting at the end of the queue.
+ */
+async function refill({ now = false } = {}) {
+  if (r.loading || !isActive()) return;
+  if (r.retryAt && !now) return; // a retry is already scheduled
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  r.retryAt = 0;
   r.loading = true;
+  emit('radio', radioState());
+  let ok = false;
   try {
     const items = await fetchBatch(6);
-    r.exhausted = items.length ? 0 : r.exhausted + 1;
-    if (items.length) P.enqueue(items);
+    if (!isActive()) return; // stopped while the request was running
+    ok = items.length > 0 && P.enqueue(items) > 0;
   } catch (err) {
-    r.exhausted++;
     console.warn('radio refill failed', err);
   } finally {
     r.loading = false;
   }
+  if (ok) {
+    resetRetry();
+  } else if (isActive()) {
+    r.failures++;
+    const delay = RETRY_DELAYS[Math.min(r.failures, RETRY_DELAYS.length) - 1];
+    r.retryAt = Date.now() + delay;
+    retryTimer = setTimeout(() => { r.retryAt = 0; refill(); }, delay);
+    if (r.failures === 2) toast('AI 电台暂时补不到新歌，会自动重试', 'err');
+  }
+  emit('radio', radioState());
 }
+
+// At the end of the queue a running radio waits for the refill instead of
+// wrapping back to its first song.
+P.setQueueEndHandler(() => {
+  if (!isActive()) return false;
+  refill({ now: true });
+  return true;
+});
 
 // ---------- listening history ----------
 
@@ -151,7 +198,7 @@ on('player', (snap) => {
     send(item, 'play', 0, snap.duration);
   }
   if (r.seed && item && !item.radio) stopRadio(); // the user switched to something else
-  if (isActive() && snap.queue.length - snap.index - 1 <= 2) refill();
+  if (isActive() && snap.queue.length - snap.index - 1 <= REFILL_WHEN_LEFT) refill();
 });
 
 on('player:time', ({ time, duration }) => {

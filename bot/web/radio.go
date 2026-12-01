@@ -497,6 +497,15 @@ func (s *Server) handleRadioStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// radioBudget caps one /api/radio/next call. It must stay under Cloudflare's
+// 100 s proxy timeout: behind a tunnel a slower answer becomes a 524 and the
+// client sees a failed refill instead of the tracks found so far.
+var radioBudget = 85 * time.Second
+
+// radioSecondRoundMin is the time a second AI round needs to be worth
+// starting; with less left the tracks found so far are returned.
+var radioSecondRoundMin = 30 * time.Second
+
 func (s *Server) handleRadioNext(w http.ResponseWriter, r *http.Request) {
 	var req radioRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -518,8 +527,9 @@ func (s *Server) handleRadioNext(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "ai_disabled", "AI 电台未开启（管理 › AI 电台）")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), radioBudget)
 	defer cancel()
+	deadline, _ := ctx.Deadline()
 
 	seeds, seedType, err := s.radioSeeds(ctx, req.Seed)
 	if err != nil {
@@ -549,6 +559,9 @@ func (s *Server) handleRadioNext(w http.ResponseWriter, r *http.Request) {
 	// A second round only when the first one mostly missed: each round costs
 	// an AI call plus searches, and the client refills the queue anyway.
 	for round := 0; round < 2 && (round == 0 || len(resp.Tracks) < max(2, count/2)); round++ {
+		if round > 0 && time.Until(deadline) < radioSecondRoundMin {
+			break // not enough time left for another AI call plus searches
+		}
 		resp.Rounds++
 		want := min(20, (count-len(resp.Tracks))*3/2+2)
 		sugs, err := rec.Suggest(ctx, radioSystemPrompt, s.radioPrompt(seedType, seeds, t, avoid, want))

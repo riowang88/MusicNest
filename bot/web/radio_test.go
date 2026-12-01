@@ -236,3 +236,59 @@ func TestAIHTTPClientNoHeaderTimeoutBehindProxy(t *testing.T) {
 		t.Fatalf("header timeout %v, client timeout %v", tr.ResponseHeaderTimeout, c.Timeout)
 	}
 }
+
+// slowRecommender answers the first call at once and blocks later calls until
+// the request context ends, like an AI upstream that hangs.
+type slowRecommender struct {
+	fakeRecommender
+	calls int
+}
+
+func (f *slowRecommender) Suggest(ctx context.Context, sys, user string) ([]ai.Suggestion, error) {
+	f.mu.Lock()
+	f.calls++
+	n := f.calls
+	f.mu.Unlock()
+	if n == 1 {
+		return f.fakeRecommender.Suggest(ctx, sys, user)
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestRadioNextStaysWithinBudget(t *testing.T) {
+	oldBudget, oldMin := radioBudget, radioSecondRoundMin
+	t.Cleanup(func() { radioBudget, radioSecondRoundMin = oldBudget, oldMin })
+
+	h := newHarness(t)
+	rec := &slowRecommender{fakeRecommender: fakeRecommender{songs: []ai.Suggestion{{Title: "Song", Artist: "Artist"}}}}
+	h.cfg.values["AIProvider"] = "anthropic"
+	h.withRadio(&rec.fakeRecommender)
+	h.srv.opts.AIFactory = func(ai.Config) (ai.Recommender, error) { return rec, nil }
+	s := h.login(testListenerPassword)
+	body := map[string]any{"seed": map[string]any{"type": "track", "title": "晴天", "artist": "周杰伦"}, "count": 6}
+
+	// Too little time left for a second round: return what the first found.
+	radioBudget, radioSecondRoundMin = 2*time.Second, 30*time.Second
+	start := time.Now()
+	var resp radioResponse
+	decodeInto(t, expectStatus(t, h.do("POST", "/api/radio/next", body, h.csrf(s), s), http.StatusOK, ""), &resp)
+	if el := time.Since(start); el > time.Second {
+		t.Fatalf("second round should be skipped, took %v", el)
+	}
+	if resp.Rounds != 1 || len(resp.Tracks) != 1 {
+		t.Fatalf("resp: %+v", resp)
+	}
+
+	// A second round that hangs ends at the budget with the partial result.
+	rec.calls = 0
+	radioBudget, radioSecondRoundMin = 500*time.Millisecond, 0
+	start = time.Now()
+	decodeInto(t, expectStatus(t, h.do("POST", "/api/radio/next", body, h.csrf(s), s), http.StatusOK, ""), &resp)
+	if el := time.Since(start); el > 3*time.Second {
+		t.Fatalf("budget not enforced, took %v", el)
+	}
+	if resp.Rounds != 2 || len(resp.Tracks) != 1 {
+		t.Fatalf("resp: %+v", resp)
+	}
+}
