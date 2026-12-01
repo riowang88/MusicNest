@@ -190,6 +190,34 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   测试中发现并修复的问题：① 走代理时共用 transport 把等响应头限制在 10 秒，AI 一次推荐 20 首就超时 → AI 客户端改为只用 90 秒总超时；② 酷我搜索结果的歌名会去掉版本后缀，「小幸运(KARAOKE版)」「阳光宅男(伴奏)」在搜索里显示成原名 → 候选先取曲目详情，按完整歌名和专辑判断；伴奏 / KARAOKE / 纯音乐 / 铃声 / 片段 / DJ / 翻唱 / 倍速版直接排除，Live / 现场 / 3D 环绕只扣分；时长不足 90 秒丢弃；按 size×bitrate 估算音频长度，明显短于曲目时长的（试听片段）丢弃；③ 音乐库命中也按同一套打分，库里只有非原版时继续在线找。
   仍然存在：酷我 / 酷狗匿名时很多原版是 VIP 不可播，电台会退到同一歌手的 Live / 演唱会版本；登录平台账号后应能拿到原版（推测，未验证）。NAS 上未部署。
 
+### PR #8 + #9 上线 NAS（2026-11-30）
+- 合并：riowang88/MusicNest#8（`8f695e1`）、riowang88/MusicNest#9（合并提交 `39a21f9`），两次 main CI 全绿。GHCR `latest` 与 `sha-39a21f9` 同一 digest `sha256:49274c10…`（amd64 + arm64）。
+- NAS（这次 LAN SSH 超时，走 WAN）：`compose pull musicnest` + `up -d --no-deps musicnest`；容器 running，重启策略仍是 unless-stopped，镜像 RepoDigest 与发布一致，`/api/health` 版本 `39a21f9`；compose 没配 healthcheck。新路由在位（`/api/radio/status` 200、`/api/admin/ai` 与 `/api/admin/password` 未登录 401），首页带 iOS 主屏幕 meta。
+- NAS 当前 `WebAuthMode = admin`（data/config.ini），匿名可用电台、搜索和下载。**上 Cloudflare Tunnel 前必须改回 `all`**，否则公网任何人都能用你的 AI Key 开电台、往 NAS 下载。
+- AI 电台在 NAS 上默认关闭；开启时代理填 `http://172.17.0.1:7777`。管理员密码哈希仍在 compose 环境变量里，网页改密码会返回 409，需要先迁移到 config.ini。
+
+### AI 电台续播 + 预取下一首（2026-12-01）
+- 起因：NAS 上用公网隧道开电台，快速跳过 5 首后没有新歌。播放记录显示 22:05:41–49 连跳 5 首后回到第 1 首。原因有三个：
+  - 首批只有 5 首，剩 ≤2 首才补歌，补歌回来之前就到了队尾；
+  - 手动「下一首」在队尾会绕回第 1 首；
+  - 补歌连续失败 2 次后电台永久停止，而 `/api/radio/next` 的 150 s 上限超过 Cloudflare 的 100 s（超时返回 524）。
+- 改动：
+  - `radio.js`：首批到手后立即后台补一批；阈值改为剩 ≤4 首；失败或空批按 15 s / 30 s / 60 s 退避重试，不再永久停止。
+  - 队尾处理：`player.js` 新增 `setQueueEndHandler`，电台进行中到队尾时等补歌（`awaitingMore`），补到后自动播第一首新歌。不在电台时行为不变。
+  - 「正在播放」加了「退出电台」按钮和补歌状态文字（正在补歌 / 暂时补不到，稍后自动重试 / 已到队尾，正在补歌）。
+  - 预取：当前曲目播到 10 s 后，先 `resolve` 预热下一首，再用第二个 `<audio>` 预缓冲，切歌时直接换元素。iOS 只做 resolve 预热，不换元素：在 `ended` 里让另一个元素 `play()` 可能被自动播放策略拦下。随机播放和单曲循环不预取。
+  - 后端：`radioBudget` 85 s；剩余不足 30 s（`radioSecondRoundMin`）时不跑第二轮，直接返回已找到的。
+- 验证：
+  - `go vet`、`go test ./...` 通过；新增 `TestRadioNextStaysWithinBudget`。
+  - 本机实测：本地假 OpenAI 接口返回真实歌名，默认平台酷我，内置浏览器。
+    - 开电台后队列 5 → 11（后台补歌）。
+    - 下一首预缓冲 204 s，`readyState` 4；切歌直接换元素，1.4 s 时已在播放，没有新的 `/api/play` 请求。
+    - 假 AI 延迟 20 s：在队尾点下一首后停在原位等待（没有绕回），补到后自动播第一首新歌。
+    - 假 AI 返回 500：重试间隔 15 s → 30 s，电台保持开启；恢复后在队尾点下一首会立即重试并接着播。
+    - 「退出电台」清掉重试状态，按钮切回「以此开 AI 电台」。
+    - 不在电台时，队尾手动下一首照旧绕回第 1 首。
+- 未验证：iOS 真机 / 模拟器（包括锁屏后台连播）；公网隧道下的实际首字节改善；NAS 部署。
+
 ### 仍未验证 / 待办
 - 网易：NAS 出口被风控时，用智能粘贴导入 MUSIC_U，然后验证搜索、302 直链和下载。
 - 端到端第 5 项：带 `BOT_TOKEN` 启动，确认 Telegram 不回归。handler 测试全过，但没用真实 token 跑过。
