@@ -70,7 +70,15 @@ type Client struct {
 	sessionExpires    time.Time
 	sessionRefreshing bool
 	sessionReady      chan struct{}
+
+	bangMenuMu sync.Mutex
+	bangMenu   []platform.ToplistGroup
+	bangMenuAt time.Time
 }
+
+// bangMenuTTL bounds how long the chart menu is reused: it changes rarely,
+// while every chart page used to refetch it.
+const bangMenuTTL = 6 * time.Hour
 
 func NewClient(timeout time.Duration, logger bot.Logger) *Client {
 	return newClientWithEndpoints(timeout, logger, kuwoEndpoints{
@@ -504,6 +512,82 @@ func (c *Client) GetPlaylist(
 	}, nil
 }
 
+// ListToplists returns Kuwo's chart menu (cached for bangMenuTTL).
+func (c *Client) ListToplists(ctx context.Context) ([]platform.ToplistGroup, error) {
+	if c == nil {
+		return nil, platform.NewUnavailableError("kuwo", "toplist", "menu")
+	}
+	now := time.Now()
+	if c.now != nil {
+		now = c.now()
+	}
+	c.bangMenuMu.Lock()
+	if c.bangMenu != nil && now.Sub(c.bangMenuAt) < bangMenuTTL {
+		groups := c.bangMenu
+		c.bangMenuMu.Unlock()
+		return groups, nil
+	}
+	c.bangMenuMu.Unlock()
+
+	menuBody, err := c.signedGet(ctx, kuwoBangMenuURL, kuwoHomeURL)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := parseBangMenu(menuBody)
+	if err != nil {
+		return nil, err
+	}
+	c.bangMenuMu.Lock()
+	c.bangMenu, c.bangMenuAt = groups, now
+	c.bangMenuMu.Unlock()
+	return groups, nil
+}
+
+func parseBangMenu(body []byte) ([]platform.ToplistGroup, error) {
+	var menu struct {
+		Code jsonScalar `json:"code"`
+		Data []struct {
+			Name jsonScalar `json:"name"`
+			List []struct {
+				SourceID jsonScalar `json:"sourceid"`
+				Name     jsonScalar `json:"name"`
+				Intro    jsonScalar `json:"intro"`
+				Pub      jsonScalar `json:"pub"`
+				Pic      jsonScalar `json:"pic"`
+			} `json:"list"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &menu); err != nil {
+		return nil, fmt.Errorf("kuwo: decode bang menu: %w", err)
+	}
+	groups := make([]platform.ToplistGroup, 0, len(menu.Data))
+	for _, g := range menu.Data {
+		group := platform.ToplistGroup{Name: scalarText(g.Name)}
+		for _, item := range g.List {
+			id := scalarText(item.SourceID)
+			name := scalarText(item.Name)
+			if !isASCIIUnsignedDecimal(id, 20) || name == "" {
+				continue
+			}
+			group.Charts = append(group.Charts, platform.Toplist{
+				ID:       id,
+				Title:    name,
+				Intro:    scalarText(item.Intro),
+				Updated:  scalarText(item.Pub),
+				CoverURL: normalizeCoverURL(scalarText(item.Pic)),
+				URL:      "https://www.kuwo.cn/rankList?bangId=" + id,
+			})
+		}
+		if len(group.Charts) > 0 {
+			groups = append(groups, group)
+		}
+	}
+	if len(groups) == 0 {
+		return nil, platform.NewUnavailableError("kuwo", "toplist", "menu")
+	}
+	return groups, nil
+}
+
 // GetToplist resolves Kuwo's rankList links. They use a bangId namespace and
 // are served by a different endpoint from ordinary user playlists.
 func (c *Client) GetToplist(ctx context.Context, bangID string, offset, limit int) (*platform.Playlist, error) {
@@ -523,33 +607,15 @@ func (c *Client) GetToplist(ctx context.Context, bangID string, offset, limit in
 	if offset < 0 {
 		offset = 0
 	}
-	menuBody, err := c.signedGet(ctx, kuwoBangMenuURL, kuwoHomeURL)
+	groups, err := c.ListToplists(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var menu struct {
-		Code jsonScalar `json:"code"`
-		Data []struct {
-			List []struct {
-				SourceID jsonScalar `json:"sourceid"`
-				Name     jsonScalar `json:"name"`
-				Intro    jsonScalar `json:"intro"`
-				Pub      jsonScalar `json:"pub"`
-				Pic      jsonScalar `json:"pic"`
-			} `json:"list"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(menuBody, &menu); err != nil {
-		return nil, fmt.Errorf("kuwo: decode bang menu: %w", err)
-	}
-	var meta struct{ name, intro, pub, pic string }
-	for _, group := range menu.Data {
-		for _, item := range group.List {
-			if scalarText(item.SourceID) == bangID {
-				meta.name = scalarText(item.Name)
-				meta.intro = scalarText(item.Intro)
-				meta.pub = scalarText(item.Pub)
-				meta.pic = normalizeCoverURL(scalarText(item.Pic))
+	var meta struct{ name, intro, pic string }
+	for _, group := range groups {
+		for _, item := range group.Charts {
+			if item.ID == bangID {
+				meta.name, meta.intro, meta.pic = item.Title, item.Intro, item.CoverURL
 			}
 		}
 	}

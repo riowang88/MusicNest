@@ -272,7 +272,21 @@ func (q *QQMusicPlatform) GetAlbum(ctx context.Context, albumID string) (*platfo
 	return nil, platform.NewUnsupportedError("qqmusic", "get album")
 }
 
+// ListToplists implements platform.ToplistProvider.
+func (q *QQMusicPlatform) ListToplists(ctx context.Context) ([]platform.ToplistGroup, error) {
+	if q.client == nil {
+		return nil, platform.NewUnavailableError("qqmusic", "toplist", "menu")
+	}
+	return q.client.ListToplists(ctx)
+}
+
 func (q *QQMusicPlatform) GetPlaylist(ctx context.Context, playlistID string) (*platform.Playlist, error) {
+	if isTop, topID := platform.ParseToplistCollectionID(playlistID); isTop {
+		if q.client == nil {
+			return nil, platform.NewUnavailableError("qqmusic", "toplist", topID)
+		}
+		return q.client.GetToplist(ctx, topID, platform.PlaylistOffsetFromContext(ctx), platform.PlaylistLimitFromContext(ctx))
+	}
 	isAlbum, rawID := parseCollectionID(playlistID)
 	if isAlbum {
 		return q.getAlbumAsPlaylist(ctx, rawID)
