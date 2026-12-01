@@ -15,6 +15,8 @@ import { libraryPage } from './pages/library.js';
 import { playlistsPage, playlistDetailPage } from './pages/playlists.js';
 import { downloadsPage, refreshDownloadBadge } from './pages/downloads.js';
 import { adminPage } from './pages/admin.js';
+import { chartsPage, chartDetailPage } from './pages/charts.js';
+import { radioPage } from './pages/station.js';
 
 const ASSET = `/assets/${window.MN_VERSION}/`;
 const app = document.getElementById('app');
@@ -87,6 +89,8 @@ const NAV = [
   { href: '/', label: '搜索', match: (p) => p === '/' || p.startsWith('/search') },
   { href: '/library', label: '音乐库', match: (p) => p.startsWith('/library') },
   { href: '/playlists', label: '歌单', match: (p) => p.startsWith('/playlists') },
+  { href: '/charts', label: '榜单', match: (p) => p.startsWith('/charts') },
+  { href: '/radio', label: '电台', match: (p) => p.startsWith('/radio'), radio: true },
   { href: '/downloads', label: '下载', match: (p) => p.startsWith('/downloads'), badge: true },
   { href: '/admin/accounts', label: '管理', match: (p) => p.startsWith('/admin'), admin: true },
 ];
@@ -130,7 +134,7 @@ theme.onThemeChange(renderThemeBtn);
 
 function renderNav(path) {
   if (!shell) return;
-  clear(shell.nav, NAV.filter((n) => !n.admin || isAdmin() || (isAnonymous() && state.me?.admin_login_available)).map((n) => {
+  clear(shell.nav, NAV.filter((n) => (!n.admin || isAdmin() || (isAnonymous() && state.me?.admin_login_available)) && (!n.radio || state.radioEnabled)).map((n) => {
     const cur = n.match(path);
     return h('a' + (cur ? '.cur' : ''), { href: n.href, 'aria-current': cur ? 'page' : null },
       n.admin ? icon('lock', 14) : null,
@@ -139,6 +143,7 @@ function renderNav(path) {
   }));
 }
 on('downloads:count', () => renderNav(location.pathname));
+on('radio', () => renderNav(location.pathname));
 onRouteChange((p) => renderNav(p));
 
 // ---------- routing ----------
@@ -196,6 +201,9 @@ route('/search', page(searchPage));
 route('/library', page(libraryPage));
 route('/playlists', page(playlistsPage));
 route('/playlists/:id', page(playlistDetailPage));
+route('/charts', page(chartsPage));
+route('/charts/:platform/:id', page(chartDetailPage));
+route('/radio', page(radioPage));
 route('/downloads', page(downloadsPage, { narrow: true }));
 route('/admin', (ctx) => navigate('/admin/accounts', { replace: true }));
 route('/admin/:tab', page(adminPage, { admin: true }));

@@ -512,6 +512,39 @@ func (c *Client) GetPlaylist(
 	}, nil
 }
 
+// kuwoBangPageSize is the largest page the chart endpoint accepts: rn=31
+// and above answer with an invalid total.
+const kuwoBangPageSize = 30
+
+// fetchBangPage returns one upstream page of a chart and the chart's total.
+func (c *Client) fetchBangPage(ctx context.Context, bangID string, page int) ([]trackWire, int, error) {
+	requestURL, _ := url.Parse(kuwoBangMusicURL)
+	query := requestURL.Query()
+	query.Set("bangId", bangID)
+	query.Set("pn", strconv.Itoa(page))
+	query.Set("rn", strconv.Itoa(kuwoBangPageSize))
+	requestURL.RawQuery = query.Encode()
+	body, err := c.signedGet(ctx, requestURL.String(), "https://www.kuwo.cn/rankList?bangId="+bangID)
+	if err != nil {
+		return nil, 0, err
+	}
+	var response struct {
+		Code jsonScalar `json:"code"`
+		Data struct {
+			Num       jsonScalar  `json:"num"`
+			MusicList []trackWire `json:"musicList"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, 0, fmt.Errorf("kuwo: decode bang music list: %w", err)
+	}
+	total, ok := scalarNonNegativeInt(response.Data.Num)
+	if !ok {
+		return nil, 0, playlistUnavailable("bang:"+bangID, "invalid toplist total")
+	}
+	return response.Data.MusicList, total, nil
+}
+
 // ListToplists returns Kuwo's chart menu (cached for bangMenuTTL).
 func (c *Client) ListToplists(ctx context.Context) ([]platform.ToplistGroup, error) {
 	if c == nil {
@@ -622,37 +655,29 @@ func (c *Client) GetToplist(ctx context.Context, bangID string, offset, limit in
 	if meta.name == "" {
 		return nil, platform.NewNotFoundError("kuwo", "toplist", bangID)
 	}
-	page := offset/limit + 1
-	requestURL, _ := url.Parse(kuwoBangMusicURL)
-	query := requestURL.Query()
-	query.Set("bangId", bangID)
-	query.Set("pn", strconv.Itoa(page))
-	query.Set("rn", strconv.Itoa(limit))
-	requestURL.RawQuery = query.Encode()
-	body, err := c.signedGet(ctx, requestURL.String(), "https://www.kuwo.cn/rankList?bangId="+bangID)
-	if err != nil {
-		return nil, err
+	// The chart endpoint rejects pages larger than kuwoBangPageSize, so a
+	// request is served from as many fixed-size upstream pages as it spans.
+	total := -1
+	var rows []trackWire
+	skip := offset % kuwoBangPageSize
+	for page := offset/kuwoBangPageSize + 1; len(rows) < skip+limit; page++ {
+		got, num, err := c.fetchBangPage(ctx, bangID, page)
+		if err != nil {
+			if len(rows) > 0 {
+				break // keep what earlier pages returned
+			}
+			return nil, err
+		}
+		total = num
+		rows = append(rows, got...)
+		if len(got) < kuwoBangPageSize || (page*kuwoBangPageSize) >= num {
+			break
+		}
 	}
-	var response struct {
-		Code jsonScalar `json:"code"`
-		Data struct {
-			Num       jsonScalar  `json:"num"`
-			MusicList []trackWire `json:"musicList"`
-		} `json:"data"`
+	if skip > len(rows) {
+		skip = len(rows)
 	}
-	if err := json.Unmarshal(body, &response); err != nil {
-		return nil, fmt.Errorf("kuwo: decode bang music list: %w", err)
-	}
-	total, ok := scalarNonNegativeInt(response.Data.Num)
-	if !ok {
-		return nil, playlistUnavailable("bang:"+bangID, "invalid toplist total")
-	}
-	start := offset % limit
-	rows := response.Data.MusicList
-	if start > len(rows) {
-		start = len(rows)
-	}
-	rows = rows[start:]
+	rows = rows[skip:]
 	if len(rows) > limit {
 		rows = rows[:limit]
 	}

@@ -284,6 +284,28 @@ function onPlayRejected(err) {
 
 // ---------- loading ----------
 
+// Charts and AI radio queue many tracks a platform will not serve (VIP or
+// region-locked): skip them instead of stopping, but give up after a run of
+// MAX_UNPLAYABLE_RUN failures so a dead platform does not spin through the
+// whole queue.
+const MAX_UNPLAYABLE_RUN = 5;
+let unplayableRun = 0;
+
+function skipUnplayable(item) {
+  if (s.repeat === 'one' || unplayableRun >= MAX_UNPLAYABLE_RUN) {
+    if (unplayableRun >= MAX_UNPLAYABLE_RUN) toast(`连续 ${unplayableRun} 首无法播放，已停止。可能需要在「管理」里登录平台账号`, 'err', 8000);
+    unplayableRun = 0;
+    return false;
+  }
+  const atEnd = !s.shuffle && s.index >= s.queue.length - 1 && s.repeat !== 'all';
+  if (atEnd && !queueEndHandler) return false;
+  unplayableRun++;
+  toast(`跳过「${item.title}」：${s.error}`, 'err', 2500);
+  changed();
+  next(true);
+  return true;
+}
+
 function libraryURL(item) {
   return `/api/library/tracks/${encodeURIComponent(item.libraryId)}/stream`;
 }
@@ -380,6 +402,7 @@ async function load(autoplay, { forceProxy = false } = {}) {
       s.loading = false;
       s.error = errorText(err);
       if (err instanceof ApiError && err.status === 401) { changed(); api('/auth/me').catch(() => {}); return; }
+      if (autoplay && skipUnplayable(item)) return;
       toast(`无法播放「${item.title}」：${s.error}`, 'err');
       changed();
     });
@@ -415,7 +438,7 @@ async function loadLyrics(item, token) {
 // may touch player state, the spare is silent while it buffers.
 function bind(el) {
   const on = (type, fn) => el.addEventListener(type, (ev) => { if (el === audio) fn(ev); });
-  on('playing', () => { s.loading = false; changed(); });
+  on('playing', () => { s.loading = false; unplayableRun = 0; changed(); });
   on('pause', () => changed());
   on('waiting', () => { s.loading = true; changed(); });
   on('canplay', () => { s.loading = false; changed(); });
@@ -535,6 +558,7 @@ function startBuffering(entry) {
   entry.el = spare;
   spare.src = entry.url;
   spare.load();
+  changed('prefetch');
 }
 
 /** Returns the prefetched entry for item when its element can take over playback. */
