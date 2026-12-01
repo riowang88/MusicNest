@@ -250,6 +250,15 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
     - 电台页用酷我经典怀旧榜做种子，队列 11 首，状态条和「已预取」标记显示正确。
 - 已知：两个平台匿名时，热门榜单前 8 首里各只有 1 首可播，其余返回 unavailable（多是会员歌）。要正常使用需要登录平台账号。NAS 上还没测。
 
+### PR #11 上线 NAS（2026-12-01）
+- 合并 riowang88/MusicNest#11（`96f3c3b`），main CI 全绿；GHCR `latest` 和 `sha-96f3c3b` 是同一个 digest `sha256:dd1ef013…`。
+- NAS 上执行 `compose pull` + `up -d --no-deps musicnest`。容器 running，RepoDigest 一致，`/api/health` 显示版本 `96f3c3b`，日志没有 ERROR / WARN。
+- NAS 上实测：
+  - 酷我 36 个榜、QQ 30 个榜。
+  - 酷我热歌榜 300 首、QQ 热歌榜 299 首、酷我经典怀旧榜 100 首，第一页都是 100 首。
+  - 三个榜前 8 首的 `/api/play?resolve=1` 都是 8/8 可播。本机未登录时只有 1/8，NAS 好得多，原因没查（推测和 NAS 上的平台账号或出口有关）。
+- 未验证：公网（Cloudflare 302 / IDaaS）下的页面；用户自己在浏览器里点的完整流程。
+
 ### 仍未验证 / 待办
 - 网易：NAS 出口被风控时，用智能粘贴导入 MUSIC_U，然后验证搜索、302 直链和下载。
 - 端到端第 5 项：带 `BOT_TOKEN` 启动，确认 Telegram 不回归。handler 测试全过，但没用真实 token 跑过。
