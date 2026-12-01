@@ -115,6 +115,14 @@ func (p *KuwoPlatform) GetAlbum(ctx context.Context, albumID string) (*platform.
 	return p.client.GetAlbum(ctx, albumID)
 }
 
+// ListToplists implements platform.ToplistProvider.
+func (p *KuwoPlatform) ListToplists(ctx context.Context) ([]platform.ToplistGroup, error) {
+	if p == nil || p.client == nil {
+		return nil, platform.NewUnavailableError("kuwo", "toplist", "menu")
+	}
+	return p.client.ListToplists(ctx)
+}
+
 func (p *KuwoPlatform) GetPlaylist(ctx context.Context, playlistID string) (*platform.Playlist, error) {
 	if p == nil || p.client == nil {
 		return nil, platform.NewUnavailableError("kuwo", "playlist", playlistID)

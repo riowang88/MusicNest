@@ -102,6 +102,7 @@ type Server struct {
 	limiter     *loginLimiter
 	qr          *qrManager
 	statusCache *statusCache
+	charts      *chartCache
 	// egressURL overrides the egress lookup in connection tests (tests).
 	egressURL string
 	handler   http.Handler
@@ -140,6 +141,7 @@ func New(opts Options) *Server {
 		closing:     make(chan struct{}),
 		qr:          newQRManager(),
 		statusCache: newStatusCache(),
+		charts:      newChartCache(),
 		trackMeta:   make(map[string]trackMeta),
 	}
 	s.fetcher.Store(opts.Fetcher)
@@ -327,6 +329,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/admin/ai/test", s.require(levelAdmin, s.handleAIConfigTest))
 	mux.HandleFunc("POST /api/history", s.require(levelListener, s.needLibrary(s.handleHistoryAppend)))
 	mux.HandleFunc("GET /api/history", s.require(levelListener, s.needLibrary(s.handleHistoryList)))
+	mux.HandleFunc("GET /api/charts", s.require(levelListener, s.handleChartList))
+	mux.HandleFunc("GET /api/charts/{platform}/{id}", s.require(levelListener, s.handleChartGet))
 	mux.HandleFunc("GET /api/radio/status", s.require(levelListener, s.needLibrary(s.handleRadioStatus)))
 	mux.HandleFunc("POST /api/radio/next", s.require(levelListener, s.needLibrary(s.handleRadioNext)))
 

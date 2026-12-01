@@ -86,7 +86,7 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 
 - 位置：`/volume1/docker/musicnest/`（`compose.yaml`、`data/`、`music/`、`ADMIN_PASSWORD.txt`）。访问地址 `http://192.168.31.18:18088`（NAS 的 8080 已被占用）。
 - 运行身份 `1026:100`（riowang:users，与 Navidrome 一致）；只开 Web/API（无 `BOT_TOKEN`）；默认平台酷我；`restart: unless-stopped`。
-- admin 密码随机生成，存放在 NAS 的 `ADMIN_PASSWORD.txt`（权限 600），compose 里只有 bcrypt 哈希（`$` 写成 `$$`，防止 compose 变量替换）。改密码：`./MusicNest -hash-password` 生成新哈希，替换 compose 里的 `MUSICBOT_ADMINPASSWORDHASH`，然后 `docker compose up -d --no-deps musicnest`。
+- admin 密码最初随机生成，存放在 NAS 的 `ADMIN_PASSWORD.txt`（权限 600）。**2026-12-01 起哈希改存在 `data/config.ini` 顶部的 `AdminPasswordHash`**，compose 里的 `MUSICBOT_ADMINPASSWORDHASH` 已删除，所以可以在网页「管理」里直接改密码（会写回 config.ini）。迁移前的备份是 `compose.yaml.bak-pwmigrate-20261201224649` 和 `data/config.ini.bak-pwmigrate-20261201224649`。注意：在网页改过密码之后，`ADMIN_PASSWORD.txt` 里的就是旧密码了。
 - NAS 特有问题：Docker 默认地址池已满，compose 新建网络失败，所以 NAS 的 compose 用 `network_mode: bridge`。仓库里的 `docker-compose.yml` 保持通用写法，没改。
 - 这台 NAS 不支持 scp（SFTP 关闭），传文件要用 `ssh … 'cat > file' < file`。
 - 更新：`cd /volume1/docker/musicnest && docker compose pull musicnest && docker compose up -d --no-deps musicnest`。
@@ -217,6 +217,38 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
     - 「退出电台」清掉重试状态，按钮切回「以此开 AI 电台」。
     - 不在电台时，队尾手动下一首照旧绕回第 1 首。
 - 未验证：iOS 真机 / 模拟器（包括锁屏后台连播）；公网隧道下的实际首字节改善；NAS 部署。
+
+### PR #10 上线 NAS + 管理员密码迁移（2026-12-01）
+- 合并 riowang88/MusicNest#10（`3b2c1c5`），main CI 全绿；GHCR `latest` 和 `sha-3b2c1c5` 是同一个 digest `sha256:e23df872…`。
+- NAS：先备份 compose.yaml 和 config.ini，然后把哈希从 compose 移到 config.ini（`$$` 还原成 `$`；先在本地用 `config.Load` 验证过 INI 里的 `$` 会原样保留），删掉环境变量，执行 `compose pull` + `up -d --no-deps musicnest`。
+- 验证：
+  - 容器 running，镜像 RepoDigest 和 release 一致，`/api/health` 显示版本 `3b2c1c5`。
+  - 容器环境变量里已经没有 AdminPasswordHash，config.ini 里的哈希和原来的一致（比对 SHA-256 前缀）。
+  - 未登录访问 `/api/admin/settings` 返回 401，日志没有错误。
+  - compose 没配 healthcheck，健康状态未验证。
+  - 网页登录和改密码等用户自己确认。
+- 公网 `music.wtblog.wang` 现在返回 Cloudflare 302（用户在加 IDaaS / Access），没在公网复测电台。
+
+### 榜单页 + 电台页（2026-12-01，设计稿 https://claude.ai/artifact/PwD3ykoyggxGuxTSQCmsq7）
+- 后端：
+  - 新增 `platform.ToplistProvider` 和 `top:<id>` 集合 ID。
+  - 酷我：榜单菜单解析抽出来，缓存 6 小时。上游单页超过 30 首就报 `invalid toplist total`，改成按 30 首分页拼接。原来酷我榜单链接导入第一页就要 50 首，所以一直会失败，这次一起修好了。
+  - QQ：`musicToplist` 的 GetAll / GetDetail；`GetPlaylist("top:N")` 现在能取榜单。
+  - `/api/charts` 列表和 `/api/charts/{platform}/{id}` 详情；电台新增 `chart` 种子。
+- 前端：
+  - `/charts`：平台标签、按平台分组的卡片、详情页。详情页支持全部播放、以此榜开电台、存为歌单、下载整个榜单（先拉全榜，弹确认框，按每首 10 MB 估算体积，已在库的跳过）。
+  - `/radio`：种子选择（历史 / 音乐库 / 歌单 / 榜单 / 当前曲目）、正在播放卡片（喜欢 / 不喜欢 / 下一首 / 退出）、补歌状态条（倒计时，有「现在重试」按钮）、带 AI 理由的队列（显示已预取）。电台未开启时导航里不显示这一项。
+  - 播放器：遇到不可播的曲目（404 / 409）自动跳下一首，连续 5 首后停止并提示。
+- 验证：
+  - `go vet`、`go test ./...` 通过；新增插件解析测试、`/api/charts` 测试、chart 种子测试。
+  - 本机实测（开发机网络，平台都未登录）：
+    - 酷我 5 组 36 个榜，QQ 4 组 30 个榜。
+    - 酷我热歌榜 300 首，offset 0 / 100 / 280 分别返回 100 / 100 / 20 首，没有重复。
+    - 两个平台的榜单链接导入歌单都拿到 100 首，同步结果 added 0、removed 0。
+    - 浏览器里榜单列表、QQ 标签、详情、移动端布局都正常；整榜下载弹窗显示 300 首、约 2.9 GB，取消后没有提交任务。
+    - QQ 热歌榜「全部播放」：第 1 首可播；从第 2 首起连续跳过 5 首后停止。
+    - 电台页用酷我经典怀旧榜做种子，队列 11 首，状态条和「已预取」标记显示正确。
+- 已知：两个平台匿名时，热门榜单前 8 首里各只有 1 首可播，其余返回 unavailable（多是会员歌）。要正常使用需要登录平台账号。NAS 上还没测。
 
 ### 仍未验证 / 待办
 - 网易：NAS 出口被风控时，用智能粘贴导入 MUSIC_U，然后验证搜索、302 直链和下载。

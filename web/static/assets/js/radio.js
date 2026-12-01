@@ -24,6 +24,10 @@ let retryTimer = null;
 
 export const radioState = () => ({ ...r, active: isActive() });
 
+let markReady;
+/** Settles once initRadio has read /radio/status (pages that need radioEnabled wait on it). */
+export const radioReady = new Promise((resolve) => { markReady = resolve; });
+
 /** Loads /radio/status; call after login. */
 export async function initRadio() {
   try {
@@ -35,6 +39,7 @@ export async function initRadio() {
   state.radioEnabled = r.enabled;
   const saved = prefs.get('radio', null);
   if (r.enabled && saved?.seed && P.snapshot().current?.radio) { r.seed = saved.seed; r.label = saved.label || ''; }
+  markReady();
   emit('radio', radioState());
 }
 
@@ -60,7 +65,7 @@ async function fetchBatch(count) {
   return (res.tracks || []).map(itemFrom);
 }
 
-/** Starts a radio. seed.type: track | playlist | library | history. */
+/** Starts a radio. seed.type: track | playlist | chart | library | history. */
 export async function startRadio(seed, label = '') {
   if (r.loading) { toast('电台正在准备中…'); return; }
   r.seed = seed;
@@ -143,6 +148,9 @@ async function refill({ now = false } = {}) {
   }
   emit('radio', radioState());
 }
+
+/** Retry a failed refill now instead of waiting for the backoff. */
+export function retryNow() { refill({ now: true }); }
 
 // At the end of the queue a running radio waits for the refill instead of
 // wrapping back to its first song.

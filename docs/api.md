@@ -176,6 +176,8 @@
 | ai | POST / GET | `/api/history` | listener（需音乐库） |
 | ai | GET | `/api/radio/status` | listener（需音乐库） |
 | ai | POST | `/api/radio/next` | listener（需音乐库） |
+| chart | GET | `/api/charts` | listener |
+| chart | GET | `/api/charts/{platform}/{id}` | listener |
 
 ---
 
@@ -961,11 +963,12 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 
 ### `POST /api/radio/next` — listener + CSRF
 
-请求 `{"seed": {"type": "track|playlist|library|history", "title", "artist", "id"}, "count": 8, "exclude": [{"title","artist"}]}`。
+请求 `{"seed": {"type": "track|playlist|chart|library|history", "title", "artist", "id", "platform"}, "count": 8, "exclude": [{"title","artist"}]}`。
 
-- `track` 需要 `title`（`artist` 建议带上）；`playlist` 的 `id` 是本地歌单 id；`history` 播放记录不足 20 条时退化为 `library`（音乐库随机 15 首）。
+- `track` 需要 `title`（`artist` 建议带上）；`playlist` 的 `id` 是本地歌单 id；`chart` 需要 `platform` 和榜单 `id`，取榜单前 50 首随机 15 首作为口味样本；`history` 播放记录不足 20 条时退化为 `library`（音乐库随机 15 首）。
 - 服务端把种子、近 60 天的口味（喜欢 / 听完加分，跳过 / 不喜欢减分，14 天半衰）和要避开的歌发给 AI，要求返回 `{"songs":[{"title","artist","reason"}]}`。
 - 每首建议先查音乐库，再按 `searchOrder()` 搜最多 3 个平台；标题和歌手都对上才算命中，原版优先于 Live / DJ / 翻唱 / 串烧，最后要 `/api/play` 能直接播放（跳过 DRM、付费不可播）。编造的歌搜不到会被丢弃。凑够 `count` 就返回；命中不到一半时再请求一轮（最多 2 轮）。
+- 单次请求总预算 85 秒（低于 Cloudflare 的 100 秒）；剩余不足 30 秒时不跑第二轮，返回已找到的。
 - 返回 `{"seed_type","tracks":[{"track": Track, "reason", "source": "library|online"}],"suggested","matched","rounds"}`。
 - 错误：`503 ai_disabled`（未开启或配置不完整）、`502 ai_upstream_error`（AI 接口报错，`message` 为中文原因）、`400 bad_request`（种子无效、歌单为空、没有记录也没有音乐库）。
 
@@ -976,4 +979,25 @@ stream / cover / lyrics 都经 `library.AbsPath` 解析库内相对路径：`..`
 ### `GET|PUT /api/admin/ai`、`POST /api/admin/ai/test` — admin
 
 GET 返回 `{"provider","base_url","model","proxy","api_key": {"configured","masked","length"},"env_locked":{...},"defaults":{...}}`，不返回 Key 明文和代理密码。PUT 接受同名字段；`api_key` 为空或不传则保留原值，`clear_api_key: true` 清除；代理 URL 不带密码且主机不变时保留原密码。被环境变量锁定的字段返回 `409 setting_env_locked`。test 用已保存的设置请求一次 AI，返回 `{"ok","elapsed_ms","songs"}`。审计只记录改了哪些字段名。
+
+## 13. 榜单 `chart`
+
+数据来自实现了 `platform.ToplistProvider` 的平台（目前是酷我和 QQ 音乐）。榜单曲目通过 `GetPlaylist("top:<id>")` 获取，因此榜单链接也能用 `POST /api/playlists/import` 存成歌单，并且可以同步。
+
+### `GET /api/charts?platform=` — listener
+
+`platform` 不传时用默认平台；默认平台没有榜单时，用第一个有榜单的平台。返回 `{"platform","platforms":[{"name","display_name"}],"groups":[{"name","charts":[{"id","title","intro","updated","cover_url","track_count","url","top":[{"title","artist"}]}]}],"cached_at"}`。
+
+- `top` 是前三名，只有平台的榜单列表接口带这个数据时才有（QQ 有，酷我没有）。
+- 列表按平台缓存 6 小时。
+- 平台没有榜单时返回 `404 not_found`，平台本身出错按 §2 的平台错误返回。
+
+### `GET /api/charts/{platform}/{id}?offset=0&limit=100` — listener
+
+返回 `{"platform","id","title","intro","cover_url","url","total","offset","tracks":[{"rank","track": Track,"in_library"}],"cached_at"}`。
+
+- `limit` 最大 100。
+- 每页缓存 30 分钟，但 `in_library` 每次请求都重新判断。
+- 酷我上游单页最多 30 首，服务端会把多页拼成请求的大小。
+- 榜单里的付费曲目照常列出；能否播放由 `/api/play` 决定。前端的整榜播放和电台遇到不可播的曲目会自动跳过，连续 5 首不可播时停止。
 

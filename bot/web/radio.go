@@ -28,7 +28,7 @@ const radioSystemPrompt = `你是一个私人音乐电台的 DJ。根据给出�
 - 只输出 JSON：{"songs":[{"title":"歌名","artist":"歌手","reason":"理由"}]}`
 
 type radioSeed struct {
-	Type     string `json:"type"` // track | playlist | library | history
+	Type     string `json:"type"` // track | playlist | chart | library | history
 	Platform string `json:"platform"`
 	ID       string `json:"id"`
 	Title    string `json:"title"`
@@ -268,6 +268,23 @@ func (s *Server) radioSeeds(ctx context.Context, seed radioSeed) ([]seedSong, st
 			return nil, "", errors.New("歌单是空的")
 		}
 		return sample(out, 15), "playlist", nil
+	case "chart":
+		platName, _, ok := s.chartProvider(seed.Platform)
+		if !ok || strings.TrimSpace(seed.ID) == "" {
+			return nil, "", errors.New("seed.platform and seed.id must name a chart")
+		}
+		page, err := s.chartPage(ctx, platName, strings.TrimSpace(seed.ID), 0, 50)
+		if err != nil {
+			return nil, "", err
+		}
+		var out []seedSong
+		for _, t := range page.Tracks {
+			out = append(out, seedSong{t.Track.Title, trackDTOArtist(t.Track)})
+		}
+		if len(out) == 0 {
+			return nil, "", errors.New("榜单是空的")
+		}
+		return sample(out, 15), "chart", nil
 	case "history", "", "library":
 		if seed.Type == "history" || seed.Type == "" {
 			if n, _ := s.opts.Data.CountPlayEvents(ctx); n >= 20 {
@@ -299,6 +316,8 @@ func (s *Server) radioPrompt(seedType string, seeds []seedSong, t *taste, avoid 
 		b.WriteString("以这首歌开一个电台，推荐风格、情绪相近的歌：\n")
 	case "playlist":
 		b.WriteString("以这个歌单的风格开一个电台，歌单里的部分歌曲：\n")
+	case "chart":
+		b.WriteString("以这个排行榜的风格开一个电台（不要只推荐榜单里的歌），榜单里的部分歌曲：\n")
 	case "library":
 		b.WriteString("听众音乐库里的部分歌曲：\n")
 	case "history":
