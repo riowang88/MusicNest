@@ -271,6 +271,13 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 
 ## 发版记录
 
+### v1.1.0（2026-12-01）
+- tag `v1.1.0`（注释 tag）指向 main 上的 `96f3c3b`（PR #11 合并提交，已在 NAS 上部署验证）。tag 触发的 CI 全绿：test、5 个平台 build、docker、release。
+- Release：https://github.com/riowang88/MusicNest/releases/tag/v1.1.0 ，非草稿。正文已换成整理过的发版说明，结构是：开头 / 新增 / 变化 / 已知情况 / 源码 / 校验 / 安装。
+- 资产：5 个都在，每个约 38–43MB（比 1.0.0 大，主要是新增了 Anthropic SDK 依赖，推测）。用 darwin-arm64 包实跑，`/api/health` 显示 `version:v1.1.0`。
+- 镜像：`ghcr.io/riowang88/musicnest:v1.1.0` 包含 linux/amd64 + linux/arm64。中转 gh.acmsz.top、gh.monlor.com 对 Linux 包都返回 206。
+- 文章和发版说明：Obsidian `公众号文章/MusicNest/02-…` 和 `MusicNest 1.1.0 发版说明.md`，封面 `musicnest-110-cover.png`（2350×1000）；博客 `musicnest-1-1-0`。截图来自 NAS，电台截图用的是真实 AI，截图时往 NAS 写了 1 条播放记录。
+
 ### v1.0.0（2026-11-29）
 - tag `v1.0.0` 指向 main 上的 `35e0f7a`（NAS 上实测验收的版本），tag 触发的 CI 全绿（test、5 个平台 build、docker、release）。
 - Release：https://github.com/riowang88/MusicNest/releases/tag/v1.0.0 ，非草稿。CI 自动生成的正文因为没有上一个 tag 会列出全部上游提交，所以换成了整理过的发版说明，含校验和安装说明。
