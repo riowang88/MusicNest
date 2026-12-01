@@ -38,6 +38,11 @@ var envOverridableKeys = []string{
 	"LibraryConcurrency",
 	"DefaultPlatform",
 	"SearchFallbackPlatform",
+	"AIProvider",
+	"AIBaseURL",
+	"AIAPIKey",
+	"AIModel",
+	"AIProxy",
 }
 
 // envSkipEmptyKeys must not be blank (Validate rejects them), so an empty

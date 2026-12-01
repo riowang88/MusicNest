@@ -2,7 +2,8 @@
 
 import { h, clear, icon, iconButton, cover, fmtMs, fmtBytes, toast, confirmDialog, debounce, QUALITY_LABEL } from '../ui.js';
 import { get, del, errorText } from '../api.js';
-import { on, isAdmin } from '../store.js';
+import { on, isAdmin, state } from '../store.js';
+import { startRadio } from '../radio.js';
 import { navigate } from '../router.js';
 import * as P from '../player.js';
 import { addToPlaylistDialog, markPlaying, pageError, errorNotice } from './common.js';
@@ -67,6 +68,7 @@ export function libraryPage(main, { query }) {
     clear(body,
       h('div.row', h('button.btn.acc', { type: 'button', onClick: () => P.playList(loaded.map(P.fromLibrary), 0) }, icon('play', 16), '播放全部'),
         h('button.btn', { type: 'button', onClick: () => { const n = P.enqueue(loaded.map(P.fromLibrary)); toast(`已加入队列 ${n} 首`); } }, '加入队列'),
+        state.radioEnabled ? h('button.btn', { type: 'button', title: '按播放记录（不足时按音乐库）让 AI 推荐', onClick: () => startRadio({ type: 'history' }, '我的电台') }, icon('wave', 16), '我的 AI 电台') : null,
         album || artist ? h('button.btn', { type: 'button', dataset: { act: 'zip' }, onClick: downloadZip }, icon('download', 16), album ? '整张专辑下载到本地（zip）' : '全部下载到本地（zip）') : null),
       list,
       offset < total ? h('button.btn', { type: 'button', style: { alignSelf: 'center' }, onClick: () => loadTracks(false).catch(showErr) }, `加载更多（${offset}/${total}）`) : null);

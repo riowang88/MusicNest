@@ -2,7 +2,8 @@
 
 import { h, clear, icon, iconButton, toast, promptDialog, confirmDialog, fmtDate, debounce, QUALITY_LABEL } from '../ui.js';
 import { get, post, patch, put, del, errorText } from '../api.js';
-import { on, platformName, platformInfo } from '../store.js';
+import { on, platformName, platformInfo, state } from '../store.js';
+import { startRadio } from '../radio.js';
 import { navigate } from '../router.js';
 import * as P from '../player.js';
 import { onlineTrackRow, downloadQuality, pageError, errorNotice } from './common.js';
@@ -129,6 +130,7 @@ export function playlistDetailPage(main, { params }) {
           pl.description ? h('p.muted.clamp', { style: { margin: '6px 0 0', maxWidth: '760px' }, title: pl.description }, pl.description) : null),
         h('div.row',
           h('button.btn.primary', { type: 'button', disabled: !items.length, onClick: () => P.playList(queueItems(), 0) }, icon('play', 16), '播放'),
+          state.radioEnabled ? h('button.btn', { type: 'button', disabled: !items.length, onClick: () => startRadio({ type: 'playlist', id: String(id) }, pl.name) }, icon('wave', 16), '歌单电台') : null,
           h('button.btn.acc', { type: 'button', disabled: !items.length, dataset: { act: 'download-all' }, onClick: downloadAll }, icon('download', 16), `整单下载（${QUALITY_LABEL[downloadQuality()]}）`),
           pl.source ? h('button.btn', { type: 'button', onClick: sync }, icon('sync', 16), '同步') : null,
           h('button.btn', { type: 'button', onClick: exportM3U }, '导出 m3u8'),

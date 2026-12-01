@@ -96,6 +96,17 @@ export function playList(items, start = 0) {
   load(true);
 }
 
+/** Keep the current item playing and replace everything else in the queue. */
+export function replaceUpcoming(items, { markCurrent = null } = {}) {
+  const cur = s.queue[s.index];
+  if (!cur) { playList(items, 0); return; }
+  const keep = markCurrent ? { ...cur, ...markCurrent } : cur;
+  s.queue = [keep, ...items.filter((x) => x.key !== cur.key)];
+  s.index = 0;
+  persist();
+  changed();
+}
+
 /** Play one item now: insert after the current one (or jump to it if queued). */
 export function playNow(item) {
   const existing = s.queue.findIndex((x) => x.key === item.key);

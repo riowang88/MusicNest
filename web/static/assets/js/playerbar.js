@@ -3,6 +3,8 @@
 import { h, clear, icon, iconButton, fmtTime, cover, toast } from './ui.js';
 import { on } from './store.js';
 import * as P from './player.js';
+import { state } from './store.js';
+import { startRadio, rate, radioState } from './radio.js';
 import { downloadOnline, saveLibraryTrack } from './download.js';
 
 let bar, refs, sheet = null, np = null, npRefs = null, seeking = false;
@@ -164,6 +166,11 @@ function openNowPlaying() {
   npRefs.shuffle = iconButton('shuffle', '随机', () => P.toggleShuffle());
   npRefs.dl = iconButton('download', '下载', downloadCurrent);
   npRefs.from = h('span.muted', { style: { fontSize: '13px' } });
+  npRefs.reason = h('div.muted', { style: { fontSize: '13px', marginTop: '4px' } });
+  npRefs.radio = state.radioEnabled ? h('div.row.np-radio', { style: { gap: '8px', marginTop: '10px' } },
+    h('button.chip', { type: 'button', onClick: () => { const c = P.snapshot().current; if (c) startRadio({ type: 'track', platform: c.platform, id: c.trackId, title: c.title, artist: c.artist }, c.title); } }, icon('wave', 14), '以此开 AI 电台'),
+    iconButton('heart', '喜欢（AI 电台会多推荐类似的）', () => rate('like'), 'ghost'),
+    iconButton('thumbdown', '不喜欢并跳过', () => rate('dislike'), 'ghost')) : null;
 
   np = h('div.np', { role: 'dialog', 'aria-modal': 'true', 'aria-label': '正在播放' },
     h('div.np-top',
@@ -171,7 +178,7 @@ function openNowPlaying() {
       npRefs.from,
       iconButton('queue', '播放队列', toggleQueue)),
     h('div.np-left',
-      h('div.np-art-wrap.tile-mobile', npRefs.art, h('div.np-info', npRefs.title, npRefs.artist, npRefs.src)),
+      h('div.np-art-wrap.tile-mobile', npRefs.art, h('div.np-info', npRefs.title, npRefs.artist, npRefs.src, npRefs.reason, npRefs.radio)),
       h('div.np-bottom',
         h('div.np-seek', npRefs.range, h('div.np-times', npRefs.cur, npRefs.left)),
         h('div.np-ctrls',
@@ -218,7 +225,8 @@ function renderNowPlaying(snap) {
     npRefs.artist.textContent = [cur.artist, cur.album].filter(Boolean).join(' · ');
   }
   clear(npRefs.src, icon(cur.kind === 'library' || snap.mode === 'local' || snap.mode === 'library' ? 'folder' : 'wave', 13), P.sourceLabel(snap) || '');
-  npRefs.from.textContent = `队列 ${snap.index + 1} / ${snap.queue.length}`;
+  npRefs.from.textContent = `${radioState().active ? 'AI 电台 · ' : ''}队列 ${snap.index + 1} / ${snap.queue.length}`;
+  npRefs.reason.textContent = cur.reason ? `AI：${cur.reason}` : '';
   clear(npRefs.play, icon(snap.playing ? 'pause' : 'play', 30));
   npRefs.play.setAttribute('aria-label', snap.playing ? '暂停' : '播放');
   npRefs.shuffle.classList.toggle('on', snap.shuffle);
