@@ -10,6 +10,7 @@ const r = {
   seed: null,      // { type, platform?, id?, title?, artist? } of the running radio
   label: '',
   loading: false,
+  starting: false, // startRadio is waiting for the first batch
   failures: 0,     // consecutive refills that failed or came back empty
   retryAt: 0,      // ms timestamp of the next automatic retry, 0 when none
 };
@@ -21,6 +22,9 @@ const REFILL_WHEN_LEFT = 4;
 // Wait before retrying after consecutive failures (ms); the last value repeats.
 const RETRY_DELAYS = [15000, 30000, 60000];
 let retryTimer = null;
+// Bumped by every startRadio and stopRadio: a start whose token is stale was
+// cancelled (or superseded) while its first batch was loading.
+let startToken = 0;
 
 export const radioState = () => ({ ...r, active: isActive() });
 
@@ -68,14 +72,17 @@ async function fetchBatch(count) {
 /** Starts a radio. seed.type: track | playlist | chart | library | history. */
 export async function startRadio(seed, label = '') {
   if (r.loading) { toast('电台正在准备中…'); return; }
+  const token = ++startToken;
   r.seed = seed;
   r.label = label;
   r.loading = true;
+  r.starting = true;
   resetRetry();
   emit('radio', radioState());
   toast(`正在为你准备电台${label ? '：' + label : ''}…（AI 推荐后会逐首搜索校验，约需 10–30 秒）`, '', 8000);
   try {
     const items = await fetchBatch(5);
+    if (token !== startToken) return; // stopped while the first batch was loading
     if (!items.length) {
       toast('这次 AI 推荐的歌都没在平台上找到，换个种子试试', 'err');
       r.seed = null;
@@ -91,16 +98,22 @@ export async function startRadio(seed, label = '') {
     toast(`AI 电台已开始，${items.length} 首，后台继续补歌`);
     queueMicrotask(() => refill()); // top up right away instead of waiting for the queue to run low
   } catch (err) {
+    if (token !== startToken) return;
     r.seed = null;
     toast(`电台启动失败：${errorText(err)}`, 'err');
   } finally {
-    r.loading = false;
-    emit('radio', radioState());
+    if (token === startToken) {
+      r.loading = false;
+      r.starting = false;
+      emit('radio', radioState());
+    }
   }
 }
 
 export function stopRadio() {
+  startToken++; // cancels a start that is still loading
   r.seed = null;
+  if (r.starting) { r.loading = false; r.starting = false; }
   resetRetry();
   prefs.set('radio', null);
   P.cancelAwaitingMore();
@@ -205,7 +218,10 @@ on('player', (snap) => {
     cur.playSent = true;
     send(item, 'play', 0, snap.duration);
   }
-  if (r.seed && item && !item.radio) stopRadio(); // the user switched to something else
+  // The user switched to something else. Not while a start is loading: the
+  // old queue (say the chart the radio was started from) keeps playing until
+  // the first batch arrives, and its track changes must not cancel the radio.
+  if (r.seed && !r.starting && item && !item.radio) stopRadio();
   if (isActive() && snap.queue.length - snap.index - 1 <= REFILL_WHEN_LEFT) refill();
 });
 
