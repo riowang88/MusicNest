@@ -266,7 +266,7 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 - 本机验证（假 OpenAI 接口延迟 12 s，酷我未登录）：修复前复现，`mn.radio` 在准备期间被清空；修复后电台进入播放并补歌；电台播放中手动点别的歌仍会退出电台。
 - 上线：合并 riowang88/MusicNest#12（`86161cb`），main CI 全绿；GHCR `latest` 和 `sha-86161cb` 同一 digest `sha256:7a8d58c4…`（amd64 + arm64）。NAS 走 LAN，`compose pull` + `up -d --no-deps musicnest`；容器 running，RepoDigest 一致，`/api/health` 版本 `86161cb`，重启后日志无 ERROR / WARN；compose 没配 healthcheck。
 - NAS 实测（真实 AI，provider anthropic）：经典怀旧榜「全部播放」后开电台，约 30 s 内进入电台，第一批 11 首都带 AI 理由，状态条正常。
-- 已知：11 首里有 3 首（江南、十年、遇见）本来就在这个榜单里。prompt 只写了「不要只推荐榜单里的歌」，`exclude` 不含榜单曲目。要不要排除榜单曲目，待定。
+- 已知：11 首里有 3 首（江南、十年、遇见）本来就在这个榜单里。prompt 只写了「不要只推荐榜单里的歌」，`exclude` 不含榜单曲目。2026-12-06 决定保持现状，不排除榜单曲目。
 
 ### 仍未验证 / 待办
 - 网易：NAS 出口被风控时，用智能粘贴导入 MUSIC_U，然后验证搜索、302 直链和下载。
