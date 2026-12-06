@@ -259,6 +259,15 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
   - 三个榜前 8 首的 `/api/play?resolve=1` 都是 8/8 可播。本机未登录时只有 1/8，NAS 好得多，原因没查（推测和 NAS 上的平台账号或出口有关）。
 - 未验证：公网（Cloudflare 302 / IDaaS）下的页面；用户自己在浏览器里点的完整流程。
 
+### 电台启动竞态修复 + PR #12 上线 NAS（2026-12-06）
+- 现象：先「全部播放」榜单，再点「以此榜开电台」，听起来还是榜单在放，电台页显示「电台没在播放」，用户以为 AI 电台没起作用。
+- 根因：`radio.js` 等第一批 AI 推荐时（10–60 s）旧队列还在放，播放器监听把每次切歌都当成用户切走，调用 `stopRadio()`。AI 的歌回来后照样替换了队列，但电台已经关了，不补歌，几首后绕回开头。只在开电台前已有歌在放时出现。
+- 修复：加 `starting` 状态，准备期间忽略旧队列的切歌；加 start token，准备期间主动退出时丢弃晚到的那批，不抢占播放。
+- 本机验证（假 OpenAI 接口延迟 12 s，酷我未登录）：修复前复现，`mn.radio` 在准备期间被清空；修复后电台进入播放并补歌；电台播放中手动点别的歌仍会退出电台。
+- 上线：合并 riowang88/MusicNest#12（`86161cb`），main CI 全绿；GHCR `latest` 和 `sha-86161cb` 同一 digest `sha256:7a8d58c4…`（amd64 + arm64）。NAS 走 LAN，`compose pull` + `up -d --no-deps musicnest`；容器 running，RepoDigest 一致，`/api/health` 版本 `86161cb`，重启后日志无 ERROR / WARN；compose 没配 healthcheck。
+- NAS 实测（真实 AI，provider anthropic）：经典怀旧榜「全部播放」后开电台，约 30 s 内进入电台，第一批 11 首都带 AI 理由，状态条正常。
+- 已知：11 首里有 3 首（江南、十年、遇见）本来就在这个榜单里。prompt 只写了「不要只推荐榜单里的歌」，`exclude` 不含榜单曲目。要不要排除榜单曲目，待定。
+
 ### 仍未验证 / 待办
 - 网易：NAS 出口被风控时，用智能粘贴导入 MUSIC_U，然后验证搜索、302 直链和下载。
 - 端到端第 5 项：带 `BOT_TOKEN` 启动，确认 Telegram 不回归。handler 测试全过，但没用真实 token 跑过。
