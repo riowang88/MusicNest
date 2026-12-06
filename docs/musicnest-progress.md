@@ -250,6 +250,15 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
     - 电台页用酷我经典怀旧榜做种子，队列 11 首，状态条和「已预取」标记显示正确。
 - 已知：两个平台匿名时，热门榜单前 8 首里各只有 1 首可播，其余返回 unavailable（多是会员歌）。要正常使用需要登录平台账号。NAS 上还没测。
 
+### PR #11 上线 NAS（2026-12-01）
+- 合并 riowang88/MusicNest#11（`96f3c3b`），main CI 全绿；GHCR `latest` 和 `sha-96f3c3b` 是同一个 digest `sha256:dd1ef013…`。
+- NAS 上执行 `compose pull` + `up -d --no-deps musicnest`。容器 running，RepoDigest 一致，`/api/health` 显示版本 `96f3c3b`，日志没有 ERROR / WARN。
+- NAS 上实测：
+  - 酷我 36 个榜、QQ 30 个榜。
+  - 酷我热歌榜 300 首、QQ 热歌榜 299 首、酷我经典怀旧榜 100 首，第一页都是 100 首。
+  - 三个榜前 8 首的 `/api/play?resolve=1` 都是 8/8 可播。本机未登录时只有 1/8，NAS 好得多，原因没查（推测和 NAS 上的平台账号或出口有关）。
+- 未验证：公网（Cloudflare 302 / IDaaS）下的页面；用户自己在浏览器里点的完整流程。
+
 ### 仍未验证 / 待办
 - 网易：NAS 出口被风控时，用智能粘贴导入 MUSIC_U，然后验证搜索、302 直链和下载。
 - 端到端第 5 项：带 `BOT_TOKEN` 启动，确认 Telegram 不回归。handler 测试全过，但没用真实 token 跑过。
@@ -261,6 +270,13 @@ Telegram Bot 保留为可选功能：无 `BOT_TOKEN` 时为纯 Web/API 模式。
 - 已知小缺口见上文各阶段的「已知缺口」（多碟命名不一致、补全耗时、settings 热更新竞争、反代后限速按反代 IP 共享已可用 `WebTrustedProxies` 解决等）。
 
 ## 发版记录
+
+### v1.1.0（2026-12-01）
+- tag `v1.1.0`（注释 tag）指向 main 上的 `96f3c3b`（PR #11 合并提交，已在 NAS 上部署验证）。tag 触发的 CI 全绿：test、5 个平台 build、docker、release。
+- Release：https://github.com/riowang88/MusicNest/releases/tag/v1.1.0 ，非草稿。正文已换成整理过的发版说明，结构是：开头 / 新增 / 变化 / 已知情况 / 源码 / 校验 / 安装。
+- 资产：5 个都在，每个约 38–43MB（比 1.0.0 大，主要是新增了 Anthropic SDK 依赖，推测）。用 darwin-arm64 包实跑，`/api/health` 显示 `version:v1.1.0`。
+- 镜像：`ghcr.io/riowang88/musicnest:v1.1.0` 包含 linux/amd64 + linux/arm64。中转 gh.acmsz.top、gh.monlor.com 对 Linux 包都返回 206。
+- 文章和发版说明：Obsidian `公众号文章/MusicNest/02-…` 和 `MusicNest 1.1.0 发版说明.md`，封面 `musicnest-110-cover.png`（2350×1000）；博客 `musicnest-1-1-0`。截图来自 NAS，电台截图用的是真实 AI，截图时往 NAS 写了 1 条播放记录。
 
 ### v1.0.0（2026-11-29）
 - tag `v1.0.0` 指向 main 上的 `35e0f7a`（NAS 上实测验收的版本），tag 触发的 CI 全绿（test、5 个平台 build、docker、release）。
